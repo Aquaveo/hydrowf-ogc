@@ -6,15 +6,17 @@ file fails at startup instead of on a user's request.
 The service (`RemoteRegistry`) is read over HTTP: its public legos, one request, kept for `ttl` seconds.
 
     registry = RemoteRegistry("http://hydrowf-registry:8000", ttl=60)
-    registry.processes()      # {"ngiab-simulation": Pipeline, "ngiab-simulation@0.1.0": Pipeline, ...}
+    registry.processes()      # {"hydrowf:ngiab-simulation": Pipeline, "hydrowf:ngiab-simulation@0.2.0": ...}
     registry.legos()          # every public lego that validates, for render() and the descriptions
     registry.processes(owner, token)    # the same, plus the caller's own pipelines
 
-Each pipeline version is a process `<id>@<version>`, and `<id>` is its latest version. Anonymously,
+Each pipeline version is a process `<ns>:<name>@<version>`, and `<ns>:<name>` is its latest version (a lego
+id `<ns>/<name>` as one URL path segment: core's ogc_id). Anonymously,
 only public legos are used, whatever the service answers. With a caller (their owner id and verified
 bearer token), the registry is read with their token, as it answers them: public legos and their own.
 Of those, a lego that isn't public is kept only when its owner is the caller, whatever the service
-answers; registry ids belong to whoever published them first, so a caller's id never shadows another's.
+answers; an id's namespace is its owner's (the registry decides who publishes under it), so a caller's id
+never shadows another's.
 A caller's view is kept for `ttl` seconds too, for at most MAX_CALLERS callers at once. The token goes to
 the configured registry URL only, nothing is followed; over an http:// URL (an in-cluster Service), it
 crosses the cluster network unencrypted: use https, or keep that network private.
@@ -47,7 +49,7 @@ import yaml
 from pydantic import TypeAdapter, ValidationError
 
 from hydrowf_core.models import LEGOS, Pipeline
-from hydrowf_core.models.lego import Lego, Visibility
+from hydrowf_core.models.lego import Lego, Visibility, ogc_id
 from hydrowf_core.registry import check
 from hydrowf_core.registry.validate import check_pipeline
 from hydrowf_ogc import caller
@@ -120,8 +122,8 @@ def usable_legos(bodies: object, owner: str | None = None) -> list[Lego]:
 
 
 def processes_of(pipelines: list[Pipeline], by_key: Mapping[tuple[str, str], Lego]) -> dict[str, Pipeline]:
-    """Process id -> pipeline for the pipelines whose tools and data are in `by_key`: `<id>@<version>` for
-    each version, and `<id>` for the latest."""
+    """Process id -> pipeline for the pipelines whose tools and data are in `by_key`: `<ns>:<name>@<version>`
+    for each version, and `<ns>:<name>` for the latest (a process id is one URL path segment: core's ogc_id)."""
     usable = []
     for pipeline in pipelines:
         problems = check_pipeline(pipeline, by_key)
@@ -131,8 +133,8 @@ def processes_of(pipelines: list[Pipeline], by_key: Mapping[tuple[str, str], Leg
             usable.append(pipeline)
     processes: dict[str, Pipeline] = {}
     for pipeline in sorted(usable, key=lambda p: (p.id, version_key(p.version))):
-        processes[f"{pipeline.id}@{pipeline.version}"] = pipeline
-        processes[pipeline.id] = pipeline   # sorted oldest first: the last one written is the latest
+        processes[f"{ogc_id(pipeline.id)}@{pipeline.version}"] = pipeline
+        processes[ogc_id(pipeline.id)] = pipeline   # sorted oldest first: the last one written is the latest
     return processes
 
 
@@ -154,16 +156,16 @@ def own_legos(bodies: object, owner: str) -> list[Lego]:
 
 def combine(public: Snapshot, own: list[Lego]) -> Snapshot:
     """The public snapshot plus a caller's own legos. One id may have public and private versions (the
-    registry decides visibility per version), so each own id's `<id>` is its latest version of either."""
+    registry decides visibility per version), so each own id's `<ns>:<name>` is its latest version of either."""
     if not own:
         return public
     legos = public.legos + own
     by_key = {(lego.id, lego.version): lego for lego in legos}
     mine = processes_of([x for x in own if isinstance(x, Pipeline)], by_key)
-    processes = {**public.processes, **{key: p for key, p in mine.items() if key != p.id}}   # the versions
+    processes = {**public.processes, **{key: p for key, p in mine.items() if key != ogc_id(p.id)}}   # versions
     for pipeline_id in {p.id for p in mine.values()}:
         versions = [p for p in processes.values() if p.id == pipeline_id]
-        processes[pipeline_id] = max(versions, key=lambda p: version_key(p.version))
+        processes[ogc_id(pipeline_id)] = max(versions, key=lambda p: version_key(p.version))
     return Snapshot(legos, processes)
 
 

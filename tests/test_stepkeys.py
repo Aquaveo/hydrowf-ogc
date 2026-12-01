@@ -229,7 +229,7 @@ class DatasetProcessor:
         from hydrowf_core.models import Port
 
         class P:
-            inputs = [Port(name="ds", type="dataset", data="ngen-cng")]
+            inputs = [Port(name="ds", type="dataset", data="hydrowf/ngen-cng")]
         self.pipeline = P()
 
 
@@ -255,9 +255,9 @@ def test_a_dataset_input_is_refused_as_a_file_input_would_be(url, error):
 
 def test_a_dataset_input_of_another_recorded_type_is_refused_and_ones_own_passes():
     out = "s3://my-bucket/job-1/job-1-step-x-1/cng/"
-    wrong = RunStatus("job-1", "Succeeded", labels=MINE, formats={"cng": "teehr-timeseries@1.0.0"})
-    right = RunStatus("job-1", "Succeeded", labels=MINE, formats={"cng": "ngen-cng@2.0.0"})
+    wrong = RunStatus("job-1", "Succeeded", labels=MINE, formats={"cng": "hydrowf/teehr-timeseries@1.0.0"})
+    right = RunStatus("job-1", "Succeeded", labels=MINE, formats={"cng": "hydrowf/ngen-cng@2.0.0"})
     with caller.acting_as(ME):
-        with pytest.raises(BadExecuteRequest, match="is teehr-timeseries data"):
+        with pytest.raises(BadExecuteRequest, match="is hydrowf/teehr-timeseries data"):
             manager(FakeRuntime([wrong], outputs={"job-1": {"cng": out}})).check_inputs(DatasetProcessor(), {"ds": out})
         manager(FakeRuntime([right], outputs={"job-1": {"cng": out}})).check_inputs(DatasetProcessor(), {"ds": out})

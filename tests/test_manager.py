@@ -14,7 +14,7 @@ from hera.exceptions import NotFound
 from pygeoapi.process.base import JobNotFoundError, JobResultNotFoundError
 from pygeoapi.util import JobStatus
 
-from hydrowf_core.adapters.argo_runtime import RunStatus
+from hydrowf_core.adapters.argo_runtime import RunStatus, pipeline_of
 from hydrowf_ogc import caller
 from hydrowf_ogc.downloads import Presigner
 from hydrowf_ogc.manager import (ArgoManager, BadExecuteRequest, ForbiddenInput, job_dict, keep_days,
@@ -24,7 +24,7 @@ REGISTRY = Path(__file__).parent / "fixtures" / "legos.yaml"
 PROCESSOR = {
     "name": "hydrowf_ogc.processor.PipelineProcessor",
     "registry": str(REGISTRY),
-    "pipeline": {"id": "ngiab-simulation", "version": "0.1.0"},
+    "pipeline": {"id": "hydrowf/ngiab-simulation", "version": "0.1.0"},
 }
 INPUTS = {
     "feature": "gage-01031510",
@@ -53,7 +53,7 @@ class FakeRuntime:
         self.submitted.append(workflow)
         name = workflow["metadata"]["name"]
         labels = workflow["metadata"]["labels"]
-        self.runs[name] = RunStatus(name, "Pending", pipeline=labels["hydrowf/pipeline"], labels=labels)
+        self.runs[name] = RunStatus(name, "Pending", pipeline=pipeline_of(labels), labels=labels)
         return name
 
     def status(self, name):
@@ -90,7 +90,7 @@ def manager(runtime=None, presigner=None, **connection):
                 **connection,
             },
             "processes": {
-                "ngiab-simulation": {"type": "process", "processor": PROCESSOR}
+                "hydrowf:ngiab-simulation": {"type": "process", "processor": PROCESSOR}
             },
         }
     )
@@ -101,7 +101,7 @@ DONE = RunStatus(
     "Succeeded",
     "",
     {"preprocess": "Succeeded", "run": "Succeeded"},
-    pipeline="ngiab-simulation",
+    pipeline="hydrowf/ngiab-simulation",
     created_at=utc(2026, 11, 15, 0, 29, 58),
     started_at=utc(2026, 11, 15, 0, 29, 58),
     finished_at=utc(2026, 11, 15, 0, 40, 15),
@@ -113,7 +113,7 @@ RUNNING = RunStatus(
     "Running",
     "",
     {"preprocess": "Succeeded", "run": "Running"},
-    pipeline="ngiab-simulation",
+    pipeline="hydrowf/ngiab-simulation",
     created_at=utc(2026, 11, 16, 9, 0, 0),
     started_at=utc(2026, 11, 16, 9, 0, 1),
     progress="1/3",
@@ -122,13 +122,13 @@ RUNNING = RunStatus(
 QUEUED = RunStatus(
     "job-queued",
     "Pending",
-    pipeline="ngiab-simulation",
+    pipeline="hydrowf/ngiab-simulation",
     created_at=utc(2026, 11, 16, 10, 0, 0),
     labels=MINE,
 )
-THEIRS = RunStatus("job-theirs", "Succeeded", pipeline="ngiab-simulation", created_at=utc(2026, 11, 16, 11),
+THEIRS = RunStatus("job-theirs", "Succeeded", pipeline="hydrowf/ngiab-simulation", created_at=utc(2026, 11, 16, 11),
                    labels={caller.OWNER_LABEL: SOMEONE})
-NOBODYS = RunStatus("job-nobodys", "Succeeded", pipeline="ngiab-simulation",   # submitted before owners existed
+NOBODYS = RunStatus("job-nobodys", "Succeeded", pipeline="hydrowf/ngiab-simulation",   # submitted before owners existed
                     created_at=utc(2026, 11, 16, 12))
 
 
@@ -146,7 +146,7 @@ def test_job_dict_of_a_finished_run():
     assert job_dict(DONE) == {
         "type": "process",
         "identifier": "job-done",
-        "process_id": "ngiab-simulation",
+        "process_id": "hydrowf:ngiab-simulation",
         "status": "successful",
         "message": "",
         "progress": 100,
@@ -199,7 +199,7 @@ def test_argo_phases_become_ogc_statuses(phase, status):
 
 def test_execute_submits_the_rendered_pipeline_named_after_the_job():
     m = manager()
-    job_id, _, _, status, _ = m.execute_process("ngiab-simulation", INPUTS)
+    job_id, _, _, status, _ = m.execute_process("hydrowf:ngiab-simulation", INPUTS)
     [workflow] = m.runtime.submitted
     assert status == JobStatus.accepted
     assert (
@@ -212,7 +212,7 @@ def test_execute_submits_the_rendered_pipeline_named_after_the_job():
 
 def test_a_job_and_its_outputs_are_kept_30_days_by_default():
     m = manager()
-    m.execute_process("ngiab-simulation", INPUTS)
+    m.execute_process("hydrowf:ngiab-simulation", INPUTS)
     [workflow] = m.runtime.submitted
     assert workflow["spec"]["ttlStrategy"] == {"secondsAfterCompletion": 30 * 86400}
     assert workflow["spec"]["artifactGC"] == {"strategy": "OnWorkflowDeletion"}   # deleting it deletes them
@@ -220,7 +220,7 @@ def test_a_job_and_its_outputs_are_kept_30_days_by_default():
 
 def test_retention_days_come_from_the_config():
     m = manager(retention={"days": 7})
-    m.execute_process("ngiab-simulation", INPUTS)
+    m.execute_process("hydrowf:ngiab-simulation", INPUTS)
     assert m.runtime.submitted[0]["spec"]["ttlStrategy"] == {"secondsAfterCompletion": 7 * 86400}
     assert keep_days(None) == keep_days({}) == 30
 
@@ -235,7 +235,7 @@ def test_retention_is_a_whole_number_of_days(retention):
 def test_execute_with_bad_inputs_is_a_400():
     with pytest.raises(BadExecuteRequest, match="start_date") as err:
         manager().execute_process(
-            "ngiab-simulation", {k: v for k, v in INPUTS.items() if k != "start_date"}
+            "hydrowf:ngiab-simulation", {k: v for k, v in INPUTS.items() if k != "start_date"}
         )
     assert err.value.http_status_code == 400
 
@@ -257,7 +257,7 @@ def run_with(hydrofabric):
 ], ids=["tgz", "directory", "file", "shared-subfolder"])
 def test_an_output_of_the_callers_own_job_is_an_input(url):
     m = manager(FakeRuntime([DONE]))
-    m.execute_process("ngiab-simulation", run_with(url))
+    m.execute_process("hydrowf:ngiab-simulation", run_with(url))
     assert len(m.runtime.submitted) == 1
 
 
@@ -276,7 +276,7 @@ def test_an_output_of_the_callers_own_job_is_an_input(url):
 def test_any_other_key_is_forbidden_and_nothing_runs(url):
     m = manager(FakeRuntime([DONE, THEIRS, NOBODYS]))
     with pytest.raises(ForbiddenInput, match="neither an output of one of your jobs nor a shared input") as err:
-        m.execute_process("ngiab-simulation", run_with(url))
+        m.execute_process("hydrowf:ngiab-simulation", run_with(url))
     assert err.value.http_status_code == 403              # the same answer whether the job exists or not
     assert m.runtime.submitted == []
 
@@ -291,7 +291,7 @@ def test_any_other_key_is_forbidden_and_nothing_runs(url):
 def test_a_key_that_argo_or_the_store_could_read_differently_is_a_400(url):
     m = manager(FakeRuntime([DONE, THEIRS]))
     with pytest.raises(BadExecuteRequest, match="A-Z a-z 0-9 . _ / - only"):
-        m.execute_process("ngiab-simulation", run_with(url))
+        m.execute_process("hydrowf:ngiab-simulation", run_with(url))
     assert m.runtime.submitted == []
 
 
@@ -299,7 +299,8 @@ def test_a_key_with_an_argo_template_is_refused_before_the_manager_looks_at_it()
     m = manager(FakeRuntime([THEIRS]))
     # refused by core's render(), before the manager checks the key
     with pytest.raises(BadExecuteRequest, match=r"\{, \}, \$ and control characters are not allowed"):
-        m.execute_process("ngiab-simulation", run_with("s3://my-bucket/hydrofabric/{{=sprig.repeat(2, '.')}}/x.tgz"))
+        m.execute_process("hydrowf:ngiab-simulation",
+                          run_with("s3://my-bucket/hydrofabric/{{=sprig.repeat(2, '.')}}/x.tgz"))
     assert m.runtime.submitted == []
 
 
@@ -309,14 +310,14 @@ def test_when_argo_cant_say_whose_job_it_is_nothing_runs():
             raise ConnectionError("argo-server unreachable")
     m = manager(Down())
     with pytest.raises(ConnectionError):                   # a 500, never "allowed"
-        m.execute_process("ngiab-simulation", run_with(OUTPUT_OF("job-done", "job-done")))
+        m.execute_process("hydrowf:ngiab-simulation", run_with(OUTPUT_OF("job-done", "job-done")))
     assert m.runtime.submitted == []
 
 
 def test_an_input_from_another_bucket_is_a_400():
     m = manager()
     with pytest.raises(BadExecuteRequest, match="read from s3://my-bucket/"):
-        m.execute_process("ngiab-simulation", run_with("s3://other-bucket/hydrofabric/v2.2/conus_nextgen.gpkg"))
+        m.execute_process("hydrowf:ngiab-simulation", run_with("s3://other-bucket/hydrofabric/v2.2/conus_nextgen.gpkg"))
     assert m.runtime.submitted == []
 
 
@@ -364,7 +365,7 @@ def test_another_callers_job_is_not_found(job_id, operation):
 def test_without_a_caller_nothing_is_read_or_run():
     m = manager(FakeRuntime([DONE]))
     for call in (lambda: m.get_job("job-done"), m.get_jobs,
-                 lambda: m.execute_process("ngiab-simulation", INPUTS)):
+                 lambda: m.execute_process("hydrowf:ngiab-simulation", INPUTS)):
         with pytest.raises(caller.NoCaller):
             contextvars.Context().run(call)                # an empty context: what the manager sees outside a request
     assert m.runtime.submitted == []
@@ -549,8 +550,10 @@ CNG = "s3://my-bucket/job-done/job-done-step-to-cng-1/cng/"
 MANIFEST_KEY = "job-done/job-done-step-to-cng-1/cng/manifest.json"
 MANIFEST = {"manifest_version": "0.1", "tool": {"name": "ngiab-to-cng", "version": "0.1.0"},
             "outputs": [{"path": "timeseries/catchment.parquet", "format": "parquet"}]}
-SIMULATED = RunStatus("job-done", "Succeeded", pipeline="ngiab-simulation", finished_at=utc(2026, 11, 15, 0, 40, 15),
-                      labels={**MINE, "hydrowf/pipeline": "ngiab-simulation", "hydrowf/version": "0.1.0"})
+SIM_LABELS = {"hydrowf/namespace": "hydrowf", "hydrowf/pipeline": "ngiab-simulation"}   # render's two labels
+SIMULATED = RunStatus("job-done", "Succeeded", pipeline="hydrowf/ngiab-simulation",
+                      finished_at=utc(2026, 11, 15, 0, 40, 15),
+                      labels={**MINE, **SIM_LABELS, "hydrowf/version": "0.1.0"})
 RUN_TGZ = "s3://my-bucket/job-done/job-done-step-run-1/ngen-run.tgz"
 
 
@@ -559,14 +562,14 @@ def results_with(objects, run=SIMULATED, outputs=None, registry=None):
     presigner = presigner_reading(raw)
     m = manager(FakeRuntime([run], outputs={"job-done": outputs or {"run": RUN_TGZ, "cng": CNG}}), presigner=presigner)
     if registry:
-        m.processes["ngiab-simulation"]["processor"] = {**PROCESSOR, "registry": str(registry)}
+        m.processes["hydrowf:ngiab-simulation"]["processor"] = {**PROCESSOR, "registry": str(registry)}
     return m.get_job_result("job-done")[1], presigner.lister
 
 
 def test_a_stac_directory_output_carries_the_item_of_its_manifest():
     results, s3 = results_with({MANIFEST_KEY: MANIFEST})
     item = results["cng"]["item"]
-    assert item["id"] == "job-done-cng" and item["properties"]["hydrowf:data"] == "ngen-cng@1.0.0"
+    assert item["id"] == "job-done-cng" and item["properties"]["hydrowf:data"] == "hydrowf/ngen-cng@1.0.0"
     assert set(item["assets"]) == {"timeseries/catchment.parquet", "manifest.json"}
     assert [f["path"] for f in results["cng"]["files"]] == ["manifest.json", "timeseries/catchment.parquet"]
     assert "item" not in results["run"] and "item_error" not in results["run"]      # a .tgz has no Item
@@ -601,8 +604,8 @@ def test_a_manifest_that_cannot_be_read_right_now_is_an_item_error():
 
 
 def test_a_run_of_a_pipeline_no_longer_offered_has_links_and_no_item():
-    gone = RunStatus("job-done", "Succeeded", pipeline="ngiab-simulation",
-                     labels={**MINE, "hydrowf/pipeline": "ngiab-simulation", "hydrowf/version": "9.9.9"})
+    gone = RunStatus("job-done", "Succeeded", pipeline="hydrowf/ngiab-simulation",
+                     labels={**MINE, **SIM_LABELS, "hydrowf/version": "9.9.9"})
     results, s3 = results_with({MANIFEST_KEY: MANIFEST}, run=gone)
     assert "item" not in results["cng"] and "item_error" not in results["cng"] and s3.reads == []
 
@@ -615,7 +618,7 @@ def test_without_downloads_no_manifest_is_read():
 def registry_where_cng(tmp_path, *storages):
     """The fixture registry with ngen-cng's storage replaced: one version per storage, 1.0.0, 2.0.0, ..."""
     legos = yaml.safe_load(REGISTRY.read_text())
-    cng = next(lego for lego in legos if lego["id"] == "ngen-cng")
+    cng = next(lego for lego in legos if lego["id"] == "hydrowf/ngen-cng")
     legos.remove(cng)
     legos += [{**cng, "version": f"{n + 1}.0.0", "storage": storage} for n, storage in enumerate(storages)]
     path = tmp_path / "legos.yaml"
@@ -631,7 +634,7 @@ STAC = {"driver": "stac", "format": "other"}
 def test_an_item_from_outside_the_output_is_never_read(tmp_path, item_from):
     registry = registry_where_cng(tmp_path, {**STAC, "item_from": item_from})
     results, s3 = results_with({MANIFEST_KEY: MANIFEST}, registry=registry)
-    assert results["cng"]["item_error"] == f"ngen-cng@1.0.0: item_from {item_from!r} is not a path"
+    assert results["cng"]["item_error"] == f"hydrowf/ngen-cng@1.0.0: item_from {item_from!r} is not a path"
     assert s3.reads == []
 
 
@@ -651,7 +654,7 @@ def test_the_latest_version_of_the_data_lego_decides(tmp_path):
     other = "job-done/job-done-step-to-cng-1/cng/meta/stac.json"
     registry = registry_where_cng(tmp_path, STAC, {**STAC, "item_from": "meta/stac.json"})
     results, s3 = results_with({other: MANIFEST}, registry=registry)
-    assert results["cng"]["item"]["properties"]["hydrowf:data"] == "ngen-cng@2.0.0"
+    assert results["cng"]["item"]["properties"]["hydrowf:data"] == "hydrowf/ngen-cng@2.0.0"
     assert [key for _, key, _ in s3.reads] == [other]
 
 
@@ -667,7 +670,7 @@ def test_an_empty_manifest_is_not_a_manifest():
 
 
 def test_a_manifest_with_no_time_at_all_is_an_item_error():
-    unfinished = RunStatus("job-done", "Succeeded", pipeline="ngiab-simulation", labels=SIMULATED.labels)
+    unfinished = RunStatus("job-done", "Succeeded", pipeline="hydrowf/ngiab-simulation", labels=SIMULATED.labels)
     results, _ = results_with({MANIFEST_KEY: MANIFEST}, run=unfinished)
     assert results["cng"]["item_error"].startswith("no datetime")
 
@@ -692,17 +695,18 @@ def recorded(run, **formats):
 
 def test_an_item_follows_the_data_lego_version_the_run_recorded(tmp_path):
     registry = registry_where_cng(tmp_path, STAC, {**STAC, "item_from": "meta/stac.json"})   # 1.0.0, 2.0.0
-    results, s3 = results_with({MANIFEST_KEY: MANIFEST}, run=recorded(SIMULATED, cng="ngen-cng@1.0.0"),
+    results, s3 = results_with({MANIFEST_KEY: MANIFEST}, run=recorded(SIMULATED, cng="hydrowf/ngen-cng@1.0.0"),
                                registry=registry)
-    assert results["cng"]["item"]["properties"]["hydrowf:data"] == "ngen-cng@1.0.0"
+    assert results["cng"]["item"]["properties"]["hydrowf:data"] == "hydrowf/ngen-cng@1.0.0"
     assert [key for _, key, _ in s3.reads] == [MANIFEST_KEY]                  # 1.0.0's item_from, not 2.0.0's
 
 
 def test_a_recorded_version_no_longer_offered_falls_back_to_the_latest(tmp_path):
     other = "job-done/job-done-step-to-cng-1/cng/meta/stac.json"
     registry = registry_where_cng(tmp_path, STAC, {**STAC, "item_from": "meta/stac.json"})
-    results, _ = results_with({other: MANIFEST}, run=recorded(SIMULATED, cng="ngen-cng@9.9.9"), registry=registry)
-    assert results["cng"]["item"]["properties"]["hydrowf:data"] == "ngen-cng@2.0.0"
+    run = recorded(SIMULATED, cng="hydrowf/ngen-cng@9.9.9")
+    results, _ = results_with({other: MANIFEST}, run=run, registry=registry)
+    assert results["cng"]["item"]["properties"]["hydrowf:data"] == "hydrowf/ngen-cng@2.0.0"
 
 
 CNG_OUT = "s3://my-bucket/job-done/job-done-step-to-cng-1/cng/"
@@ -719,26 +723,26 @@ def runtime_where_job_done_wrote(**formats):
     ("s3://my-bucket/job-done/job-done-step-x-1/region/region.gpkg",) * 2,       # a file
 ], ids=["directory", "directory-without-slash", "tgz", "file"])
 def test_a_job_output_of_another_data_type_is_a_400_and_nothing_runs(output, given):
-    m = manager(FakeRuntime([recorded(DONE, cng="ngen-cng@1.0.0")], outputs={"job-done": {"cng": output}}))
-    with pytest.raises(BadExecuteRequest, match=re.escape(f"input hydrofabric: {output} is ngen-cng data; "
-                                                          "this input takes hydrofabric-gpkg")) as err:
-        m.execute_process("ngiab-simulation", run_with(given))
+    m = manager(FakeRuntime([recorded(DONE, cng="hydrowf/ngen-cng@1.0.0")], outputs={"job-done": {"cng": output}}))
+    with pytest.raises(BadExecuteRequest, match=re.escape(f"input hydrofabric: {output} is hydrowf/ngen-cng data; "
+                                                          "this input takes hydrowf/hydrofabric-gpkg")) as err:
+        m.execute_process("hydrowf:ngiab-simulation", run_with(given))
     assert err.value.http_status_code == 400 and m.runtime.submitted == []
 
 
 def test_a_job_with_an_unreadable_outputs_record_is_not_type_checked():
-    m = manager(FakeRuntime([recorded(DONE, cng="ngen-cng@1.0.0")], outputs={}))   # outputs_of gave {}
-    m.execute_process("ngiab-simulation", run_with(CNG_OUT))
+    m = manager(FakeRuntime([recorded(DONE, cng="hydrowf/ngen-cng@1.0.0")], outputs={}))   # outputs_of gave {}
+    m.execute_process("hydrowf:ngiab-simulation", run_with(CNG_OUT))
     assert len(m.runtime.submitted) == 1
 
 
 @pytest.mark.parametrize("formats, url", [
-    ({"cng": "hydrofabric-gpkg@1.0.0"}, CNG_OUT),                         # recorded as what the input takes
+    ({"cng": "hydrowf/hydrofabric-gpkg@1.0.0"}, CNG_OUT),                         # recorded as what the input takes
     ({}, CNG_OUT),                                                       # a run from before formats
-    ({"cng": "ngen-cng@1.0.0"}, CNG_OUT + "hydrofabric/divides.parquet"),   # a file inside an output: untyped
-    ({"cng": "ngen-cng@1.0.0"}, "s3://my-bucket/hydrofabric/v2.2/conus_nextgen.gpkg"),   # a shared key
+    ({"cng": "hydrowf/ngen-cng@1.0.0"}, CNG_OUT + "hydrofabric/divides.parquet"),   # a file inside an output: untyped
+    ({"cng": "hydrowf/ngen-cng@1.0.0"}, "s3://my-bucket/hydrofabric/v2.2/conus_nextgen.gpkg"),   # a shared key
 ], ids=["same-type", "no-record", "file-inside", "shared"])
 def test_an_input_runs_unless_its_run_recorded_another_type(formats, url):
     m = manager(runtime_where_job_done_wrote(**formats))
-    m.execute_process("ngiab-simulation", run_with(url))
+    m.execute_process("hydrowf:ngiab-simulation", run_with(url))
     assert len(m.runtime.submitted) == 1

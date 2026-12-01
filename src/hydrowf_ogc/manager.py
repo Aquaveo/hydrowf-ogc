@@ -28,7 +28,10 @@ pygeoapi config:
         output_dir: /tmp                           # required by pygeoapi's schema; unused
 
 With `registry` (or HYDROWF_REGISTRY_URL), the processes are the registry's pipelines, each version
-as `<id>@<version>` and the latest as `<id>`; the config's process resources are then not used. A caller
+as `<ns>:<name>@<version>` and the latest as `<ns>:<name>` (a lego id's `/` as `:`: core's ogc_id); the
+config's process resources are then not used. Without it, each resource's key should be its pipeline's
+`<ns>:<name>` (or `…@<version>`), so a job's process id (from its labels) names it; a key that doesn't is
+logged at startup. A caller
 sees and runs the public ones and their own (the registry read with their token: registry.py; over an
 http:// registry URL, that token crosses the cluster network unencrypted).
 
@@ -62,7 +65,7 @@ from hydrowf_core.adapters.argo import (FILE_TYPES, MAX_KEEP_DAYS, BadInputs, Re
                                         latest_datatypes, output_formats, render)
 from hydrowf_core.adapters.argo_runtime import ArgoRuntime, RunStatus
 from hydrowf_core.models import Pipeline
-from hydrowf_core.models.lego import DatatypeLego, Lego, Port, StacStorage
+from hydrowf_core.models.lego import DatatypeLego, Lego, Port, StacStorage, ogc_id
 from hydrowf_ogc import caller, stac
 from hydrowf_ogc.credentials import Vendor, policy_fits, vendor_from
 from hydrowf_ogc.downloads import Presigner, TooLarge, clean_key, presigner_from, split_s3_url
@@ -148,7 +151,7 @@ def job_dict(run: RunStatus) -> dict:
     return {
         "type": "process",
         "identifier": run.name,
-        "process_id": run.pipeline,
+        "process_id": ogc_id(run.pipeline),        # hydrowf:ngiab-simulation (a run from before namespaces: its name)
         "status": STATUS.get(run.phase, JobStatus.accepted).value,   # "" = not picked up yet
         "message": run.message,
         "progress": get_progress(run.progress, succeeded=run.phase == "Succeeded"),
@@ -296,6 +299,13 @@ class ArgoManager(BaseManager):
             (argo.get("credentials") or {}).get("steps"), self.bucket, self.vendor)
         if self.registry:                          # the processes come from hydrowf-registry, not resources
             self.processes = RegistryProcesses(self.registry)
+        else:
+            for process_id, conf in (self.processes or {}).items():
+                ref = (conf.get("processor") or {}).get("pipeline") or {}
+                if ref and process_id not in (ogc_id(str(ref.get("id"))),
+                                              f"{ogc_id(str(ref.get('id')))}@{ref.get('version')}"):
+                    LOGGER.warning("process %s runs pipeline %s@%s: its jobs will name %s, which isn't this key",
+                                   process_id, ref.get("id"), ref.get("version"), ogc_id(str(ref.get("id"))))
 
     def get_processor(self, process_id: str) -> BaseProcessor:
         if not self.registry:
@@ -502,7 +512,7 @@ class ArgoManager(BaseManager):
             except RegistryError as err:            # never read yet: results still answer, without Items
                 LOGGER.warning("no registry for %s@%s: %s", pipeline_id, version, err)
                 return None
-            pipeline = snapshot.processes.get(f"{pipeline_id}@{version}")
+            pipeline = snapshot.processes.get(f"{ogc_id(pipeline_id)}@{version}")
             return (pipeline, snapshot.legos) if pipeline else None
         for process_id, conf in self.processes.items():   # the config's resources: build only the match
             ref = (conf.get("processor") or {}).get("pipeline") or {}

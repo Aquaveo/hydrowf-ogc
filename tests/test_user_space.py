@@ -35,7 +35,7 @@ class StepRuntime(FakeRuntime):
 def submitted(keep=()):
     m = manager()
     with caller.acting_as(ME, keep=tuple(keep)):
-        m.execute_process("ngiab-simulation", INPUTS)
+        m.execute_process("hydrowf:ngiab-simulation", INPUTS)
     [workflow] = m.runtime.submitted
     return workflow
 
@@ -71,7 +71,7 @@ def test_without_keep_an_intermediate_output_goes_when_the_job_completes():
 def test_a_keep_that_isnt_a_steps_output_is_a_400_and_nothing_runs(keep):
     m = manager()
     with caller.acting_as(ME, keep=tuple(keep)), pytest.raises(BadExecuteRequest, match="keep: ") as err:
-        m.execute_process("ngiab-simulation", INPUTS)
+        m.execute_process("hydrowf:ngiab-simulation", INPUTS)
     assert err.value.http_status_code == 400 and m.runtime.submitted == []
 
 
@@ -114,7 +114,7 @@ def test_a_bad_keep_is_a_400_before_anything_runs(client, runtime):  # noqa: F81
 
 
 MINE_RUN = f"s3://my-bucket/users/{ME}/runs/job-done/run/ngen-run/ngen-run.tgz"
-THEIRS = RunStatus("job-theirs", "Succeeded", pipeline="ngiab-simulation", labels={caller.OWNER_LABEL: SOMEONE})
+THEIRS = RunStatus("job-theirs", "Succeeded", pipeline="hydrowf/ngiab-simulation", labels={caller.OWNER_LABEL: SOMEONE})
 
 
 @pytest.mark.parametrize("url", [
@@ -124,7 +124,7 @@ THEIRS = RunStatus("job-theirs", "Succeeded", pipeline="ngiab-simulation", label
 ], ids=["tgz", "directory", "file"])
 def test_an_output_in_the_callers_space_of_their_own_job_is_an_input(url):
     m = manager(FakeRuntime([DONE]))
-    m.execute_process("ngiab-simulation", run_with(url))
+    m.execute_process("hydrowf:ngiab-simulation", run_with(url))
     assert len(m.runtime.submitted) == 1
 
 
@@ -142,7 +142,7 @@ def test_an_output_in_the_callers_space_of_their_own_job_is_an_input(url):
 def test_any_other_key_in_a_users_space_is_forbidden(url):
     m = manager(FakeRuntime([DONE, THEIRS]))
     with pytest.raises(ForbiddenInput):
-        m.execute_process("ngiab-simulation", run_with(url))
+        m.execute_process("hydrowf:ngiab-simulation", run_with(url))
     assert m.runtime.submitted == []
 
 
@@ -163,12 +163,12 @@ def test_job_of_key(key, owner, job):
 
 def test_a_kept_intermediate_is_typed_by_what_its_step_wrote():
     """A run that records step formats is checked against every step output, an intermediate one too."""
-    done = RunStatus("job-done", "Succeeded", pipeline="ngiab-simulation", labels=MINE,
-                     step_formats={"preprocess/ngen_run": "ngen-run@1.0.0"})
+    done = RunStatus("job-done", "Succeeded", pipeline="hydrowf/ngiab-simulation", labels=MINE,
+                     step_formats={"preprocess/ngen_run": "hydrowf/ngen-run@1.0.0"})
     url = f"s3://my-bucket/users/{ME}/runs/job-done/preprocess/ngen-run/ngen-run.tgz"
     m = manager(StepRuntime([done], step_outputs={"job-done": {"preprocess/ngen_run": url}}))
-    with pytest.raises(BadExecuteRequest, match="is ngen-run data; this input takes hydrofabric-gpkg"):
-        m.execute_process("ngiab-simulation", run_with(url))
+    with pytest.raises(BadExecuteRequest, match="is hydrowf/ngen-run data; this input takes hydrowf/hydrofabric-gpkg"):
+        m.execute_process("hydrowf:ngiab-simulation", run_with(url))
 
 
 # ---- read keys: only the job's own outputs, in its owner's space
@@ -196,7 +196,31 @@ def test_a_render_precondition_failing_is_the_services_fault_not_the_callers(mon
     monkeypatch.setattr(module, "render", broken)
     m = manager()
     with pytest.raises(ProcessorExecuteError) as err:
-        m.execute_process("ngiab-simulation", INPUTS)
+        m.execute_process("hydrowf:ngiab-simulation", INPUTS)
     assert not isinstance(err.value, BadExecuteRequest) and err.value.http_status_code == 500
     assert "plain key part" not in err.value.user_msg
-    assert "rendering ngiab-simulation" in caplog.text and m.runtime.submitted == []
+    assert "rendering hydrowf/ngiab-simulation" in caplog.text and m.runtime.submitted == []
+
+
+# ---- namespaced ids (hydrowf-core design namespaces.md): process ids are <ns>:<name>
+
+
+@pytest.mark.parametrize("pipeline, process_id", [
+    ("hydrowf/ngiab-simulation", "hydrowf:ngiab-simulation"),
+    ("ngiab-simulation", "ngiab-simulation"),                    # a run from before namespaces: its name
+])
+def test_a_jobs_process_id_is_its_pipelines_id_as_one_path_segment(pipeline, process_id):
+    from hydrowf_ogc.manager import job_dict
+    assert job_dict(RunStatus("j", "Succeeded", pipeline=pipeline))["process_id"] == process_id
+
+
+def test_a_file_mode_process_key_that_isnt_its_pipelines_id_is_logged(caplog):
+    from test_manager import PROCESSOR
+
+    from hydrowf_ogc.manager import ArgoManager
+    with caplog.at_level("WARNING"):
+        ArgoManager({"name": "x", "runtime": FakeRuntime(), "connection": {"bucket": "my-bucket"},
+                     "processes": {"ngiab-simulation": {"type": "process", "processor": PROCESSOR},
+                                   "hydrowf:ngiab-simulation": {"type": "process", "processor": PROCESSOR}}})
+    assert "process ngiab-simulation runs pipeline hydrowf/ngiab-simulation" in caplog.text
+    assert "process hydrowf:ngiab-simulation runs" not in caplog.text
