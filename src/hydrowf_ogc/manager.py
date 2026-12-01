@@ -55,7 +55,7 @@ from urllib.parse import urlsplit
 import yaml
 from botocore.exceptions import BotoCoreError, ClientError
 from hera.exceptions import NotFound
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 from pygeoapi.process.base import (BaseProcessor, JobNotFoundError, JobResultNotFoundError,
                                    ProcessorExecuteError, UnknownProcessError)
 from pygeoapi.process.manager.base import BaseManager
@@ -65,16 +65,17 @@ from hydrowf_core.adapters.argo import (FILE_TYPES, MAX_KEEP_DAYS, BadInputs, Re
                                         latest_datatypes, output_formats, render)
 from hydrowf_core.adapters.argo_runtime import ArgoRuntime, RunStatus
 from hydrowf_core.models import Pipeline
-from hydrowf_core.models.lego import DataLego, DatatypeLego, Lego, Port, StacStorage, ogc_id
+from hydrowf_core.models.lego import (DataLego, DatatypeLego, Lego, LegoId, Port, SemVer, StacStorage, ogc_id)
 from hydrowf_ogc import caller, stac
 from hydrowf_ogc.credentials import Vendor, policy_fits, vendor_from
+from hydrowf_ogc.deletes import Eraser, Undeletable, erased, overlaps
 from hydrowf_ogc.downloads import Presigner, TooLarge, clean_key, presigner_from, split_s3_url
 from hydrowf_ogc.processor import PipelineProcessor
 from hydrowf_ogc.publish import Publisher, Unpublishable, publisher_from, stored
 from hydrowf_ogc.registry import LEGO, RegistryError, RegistryProcesses, RemoteRegistry
-from hydrowf_ogc.uploads import NoUploads, Uploads, uploads_from
+from hydrowf_ogc.uploads import TOOL_AUTHORS, NoUploads, Uploads, uploads_from
 from hydrowf_ogc import data as datalegos
-from hydrowf_ogc.data import BucketUnavailable, NeedsToken, NoData, Shapes
+from hydrowf_ogc.data import S3_ERRORS, BucketUnavailable, NeedsToken, NoData, Shapes
 
 LOGGER = logging.getLogger(__name__)
 
@@ -310,6 +311,10 @@ class ArgoManager(BaseManager):
         self.uploads: Uploads | None = manager_def.get("uploads") or uploads_from(
             argo.get("uploads"), self.bucket, self.publisher,
             self.presigner.endpoint if self.presigner else None)
+        # deletes.py: withdraw in the registry, list with the reader (downloads), delete with the writer (uploads)
+        self.eraser: Eraser | None = manager_def.get("eraser") or (
+            Eraser(self.registry.url, self.uploads.s3, self.presigner.lister, self.bucket)
+            if self.registry and self.uploads and self.presigner else None)
         if self.registry:                          # the processes come from hydrowf-registry, not resources
             self.processes = RegistryProcesses(self.registry)
         else:
@@ -521,6 +526,8 @@ class ArgoManager(BaseManager):
         bucket, key = split_s3_url(url)
         if bucket != self.bucket or not clean_key(key) or job_of_key(key, caller.owner()) != run.name:
             raise Unpublishable(404, f"{ref} lies outside job {job_id}'s own keys")
+        if self.presigner is not None and not self._stored(key):
+            raise Unpublishable(404, f"{ref} of job {job_id} was deleted")
         datatype = run.step_formats.get(ref, "")
         type_id, _, type_version = datatype.rpartition("@")
         lego = {**request, "kind": "data", "type": {"id": type_id, "version": type_version}, "location": key,
@@ -532,6 +539,116 @@ class ArgoManager(BaseManager):
             first = err.errors()[0]
             raise Unpublishable(422, f"{'.'.join(str(p) for p in first['loc']) or 'lego'}: {first['msg']}") from err
         return stored(self.publisher, lego, caller.identity()[1], f"publishing {ref} of job {job_id}")
+
+    def _stored(self, key: str) -> bool:
+        """Whether output `key` is still in the bucket (its object, or keys under it): not deleted with
+        delete_output. Unpublishable (503) when the bucket can't say."""
+        try:
+            return (self.presigner.exists(f"s3://{self.bucket}/{key}")
+                    or bool(self.presigner.list(f"s3://{self.bucket}/{key}/", limit=1)[0]))
+        except S3_ERRORS as err:
+            LOGGER.warning("publishing %s: the bucket can't be read: %s", key, err)
+            raise Unpublishable(503, "the bucket can't be read right now") from err
+
+    # ---- deleting data (deletes.py): the registry and the bucket now, never a cached view
+
+    def _deleter(self) -> Eraser:
+        if self.eraser is None or self.registry is None:
+            raise Undeletable(404, "this service deletes no data (it needs `registry`, `uploads` and `downloads`)")
+        return self.eraser
+
+    def delete_data(self, lego_id: str, version: str) -> dict:
+        """Withdraw the caller's data lego `lego_id`@`version` in the registry, then delete its bytes (deletes.py):
+        {id, version, deleted (keys), kept_for (other live legos of theirs on a kept output's bytes, which stay)}.
+        Undeletable otherwise; RegistryError when their legos can't be read."""
+        eraser, (me, token) = self._deleter(), caller.identity()
+        try:
+            TypeAdapter(LegoId).validate_python(lego_id)
+            TypeAdapter(SemVer).validate_python(version)
+        except ValidationError as err:
+            raise Undeletable(404, f"no data {lego_id}@{version}") from err
+        body = eraser.stored(lego_id, version, token or "")
+        if body.get("kind") != "data":
+            raise Undeletable(422, f"{lego_id}@{version} is a {body.get('kind')} lego: only data is deleted")
+        try:
+            lego = DataLego.model_validate(body)
+        except ValidationError as err:     # stored by another core: its location can't be trusted to delete
+            LOGGER.warning("deleting %s@%s: the registry's body isn't a data lego here: %s", lego_id, version, err)
+            raise Undeletable(502, "the registry's answer can't be used") from err
+        # Before the withdraw, so a refusal changes nothing. The location is checked against the body's id and
+        # version only (core's _check_location): another lego's body would name another lego's bytes.
+        if (lego.id, lego.version) != (lego_id, version):
+            LOGGER.error("deleting %s@%s: the registry answered %s@%s", lego_id, version, lego.id, lego.version)
+            raise Undeletable(502, "the registry's answer can't be used")
+        location = lego.location
+        if location is not None and not self._may_erase(location):
+            LOGGER.error("deleting %s@%s: %s isn't %s's to delete", lego_id, version, location, me)
+            raise Undeletable(502, "its bytes can't be deleted by you")
+        parts = (location or "").split("/")
+        if parts[0] == "users" and parts[2:3] == ["runs"] and JOB_NAME.fullmatch(parts[3]):
+            self._finished(parts[3])       # a kept output (produced_by or not): never under a running job
+        eraser.withdraw(lego_id, version, token or "")
+        answer = {"id": lego_id, "version": version, "deleted": 0, "kept_for": []}
+        if location is None:               # a URL or Iceberg tables: no bytes of ours
+            return answer
+        prefix = erased(location)
+        if prefix == location:             # a kept output: another live lego of theirs may name it
+            answer["kept_for"] = self._live_on(location)
+        if not answer["kept_for"]:
+            answer["deleted"] = eraser.erase(prefix)
+        return answer
+
+    def _finished(self, job: str) -> None:
+        """Undeletable (409) while the caller's job `job` runs: a later step may still read its outputs. A job
+        gone (dismissed) or someone else's has nothing running of the caller's."""
+        try:
+            run = self.runtime.status(job)
+        except NotFound:
+            return
+        if run.labels.get(caller.OWNER_LABEL) == caller.owner() and not run.finished:
+            raise Undeletable(409, f"job {job} is {run.phase}: delete its outputs once it has finished")
+
+    def _live_on(self, key: str) -> list[str]:
+        """The caller's live data legos (id@version) whose location shares a key with `key`, as the registry
+        holds them now (own_now: only theirs can be under their users/<sub>/runs/). RegistryError, never []
+        when it can't be read."""
+        me, token = caller.identity()
+        return sorted(f"{b.get('id')}@{b.get('version')}" for b in self.registry.own_now(me or "", token or "")
+                      if isinstance(b.get("location"), str) and overlaps(b["location"], key))
+
+    @staticmethod
+    def _may_erase(location: str) -> bool:
+        """Whether the caller's bytes are at `location`: under their own users/<sub>/, or platform data for a
+        tool author. The registry decides who withdraws; this only keeps a wrong answer from deleting."""
+        parts = location.split("/")
+        if parts[0] == "users":
+            return len(parts) > 2 and parts[1] == caller.owner()
+        return parts[0] == "platform" and TOOL_AUTHORS in caller.groups()
+
+    def delete_output(self, job_id: str, step: str, output: str) -> dict:
+        """Delete the caller's kept output `step`/`output` of their finished job `job_id`, never published:
+        {job, output, deleted (keys)}. JobNotFoundError for someone else's job; Undeletable otherwise (409 while
+        the job runs, or when a live data lego of theirs covers it); RegistryError when their legos can't be read."""
+        eraser = self._deleter()
+        run = self._run(job_id)                    # the caller's own job, or a 404
+        ref = f"{step}/{output}"
+        if run.keep is None or ref not in run.keep:
+            raise Undeletable(404, f"job {job_id} didn't keep {ref}")
+        self._finished(job_id)                     # a later step may still read it
+        with job_lookup(job_id):
+            url = self.runtime.step_outputs(job_id).get(ref)
+        if url is None:
+            raise Undeletable(404, f"step {step} of job {job_id} hasn't written {output}")
+        bucket, key = split_s3_url(url)
+        if bucket != self.bucket or not clean_key(key) or job_of_key(key, caller.owner()) != run.name:
+            raise Undeletable(404, f"{ref} lies outside job {job_id}'s own keys")
+        if not key.startswith("users/"):           # <job>/<pod>/<output>, from before users/: the writer can't
+            raise Undeletable(404, f"{ref} of job {job_id} is stored where this service can't delete it")
+        live = self._live_on(key)
+        if live:
+            raise Undeletable(409, f"{ref} is published as {', '.join(live)}: delete that with "
+                                   "DELETE /data/{id}/{version}")
+        return {"job": job_id, "output": ref, "deleted": eraser.erase(key)}
 
     # ---- data legos (data.py): what the registry snapshot shows this caller
 

@@ -121,6 +121,8 @@ describes and runs their private pipelines too; nobody else does.
 | `/ogc/processes/{id}/execution` | POST | a bearer token; the job is the token's owner's |
 | `/ogc/jobs`, `/ogc/jobs/{id}`, `/ogc/jobs/{id}/results`, `/ogc/jobs/{id}/credentials`, `/ogc/jobs/{id}/steps` | GET | a bearer token; the owner's jobs only |
 | `/ogc/jobs/{id}` | DELETE | a bearer token; the owner's job only |
+| `/ogc/jobs/{id}/outputs/{step}/{output}` | DELETE | a bearer token; the owner's kept output, never published |
+| `/ogc/data/{ns}/{name}/{version}` | DELETE | a bearer token; whoever the registry lets withdraw it |
 
 Any other method is 405. A request is authenticated before anything else is read. Only a POST's
 body is read at all, counted as it streams in: past 1 MiB it is 413, whatever `Content-Length` says
@@ -388,6 +390,36 @@ with 36 `?`, `/data/` must begin at the key's 42nd character, out of every `runs
 `/` and job ids are UUIDs), so uploads need a token whose `sub` is a UUID, as Keycloak's user ids are: any other
 is `403` at both routes.
 
+## Deleting data
+
+What hydrowf-ogc decides here is never read from the registry snapshot (up to `ttl` old, and kept while the
+registry can't be reached): the registry is asked now, with the caller's token, and a registry or bucket that can't
+answer is `503` with nothing deleted ([deletes.py](../src/hydrowf_ogc/deletes.py), hydrowf-core design
+`user-data.md` 6.4). Keys are listed with the reader (`downloads`) and deleted with the writer (`uploads`, which
+may delete job outputs and nothing else there, hydrowf-deploy), so both routes need `registry`, `uploads` and
+`downloads`: `404` otherwise.
+
+- `DELETE /ogc/data/{ns}/{name}/{version}`: the lego as the registry stored it (a withdrawn one too), then the
+  registry withdraws it: it alone decides who may (the namespace's owners who may publish where its bytes are),
+  and its `403`, `404`, `409` and `422` pass through as it said them. Then its bytes go:
+  - uploaded or platform data: its version's whole folder (`users/<sub>/data/<ns>/<name>/<version>/`,
+    `platform/<ns>/<name>/<version>/`): a version is immutable, so the folder is that version's alone, and a
+    copy kept after a lost registry answer goes with it; one uploaded beside a lego's `file` too;
+  - a kept output: the output (its key, and keys under it), unless another live lego of the caller's covers
+    it: the bytes stay, and `kept_for` names it;
+  - external data and Iceberg tables: nothing of ours;
+  - a location under someone else's `users/<sub>/`, platform data for a caller not in `tool-authors`, or a
+    body naming another id or version than asked is `502` (logged), before the withdraw: nothing changes;
+  - a kept output whose job still runs is `409`, before the withdraw, as for the output route.
+
+  `200 {id, version, deleted, kept_for}`, `deleted` counting keys. A bucket failure after the withdraw is `503`:
+  some keys may be gone, and asking again withdraws again (no change) and finishes.
+- `DELETE /ogc/jobs/{id}/outputs/{step}/{output}`: the caller's kept output (`keep`) of their finished job (`409`
+  while it runs: a later step may read it), unless a live data lego of theirs covers it (`409` naming it: delete
+  that instead). `200 {job, output, deleted}`. An output of a job from before `users/<sub>/runs/` is `404`: the
+  writer can't delete it. Publishing it afterwards is `404`: publish checks the output is
+  still in the bucket (with `downloads` on).
+
 ## Dismissing a job
 
 `DELETE /ogc/jobs/{id}` answers 200 at once; the job goes away shortly after. A running job is
@@ -495,10 +527,14 @@ Verified earlier through the Tethys portal, with the same manager code:
 - **No storage quota yet.** Space is bounded only by `retention.days` (30 by default). A per-user
   quota (50 GB: evict the caller's oldest finished jobs, never running ones or one this run reads,
   then refuse) is planned.
-- **A kept output can't be deleted yet.** Published, it is a data lego, and its `s3://` key stays an input
-  once its job is gone (for anyone it is public to); deleting it comes next (hydrowf-core design `user-data.md` 6.4).
-- **A withdrawn data version is still served** as an input, and read, until the next registry snapshot (up to
-  `ttl`), and for as long as the registry can't be reached, since the last snapshot is served then.
+- **A dismissed job's kept outputs can't be deleted by route.** Unpublished, they are reached through the job,
+  which is gone; they stay until an operator removes them (or quota sweeps come).
+- **A withdrawn data version is still listed** (`/data`, and accepted as an input whose staging then fails, its
+  bytes gone) until the next registry snapshot (up to `ttl`), and for as long as the registry can't be reached,
+  since the last snapshot is served then.
+- **A publish racing a delete.** An output published between a delete's registry check and its delete (either
+  route; or deleted between publish's bucket check and the registry storing it) loses its bytes: the lego then
+  names nothing.
 - **A copy kept after an unknown registry answer** stays in `data/` if the registry stored nothing; it is
   logged with its prefix for an operator (a sweep against the registry is a follow-up).
 - **Uploads: no quota or expiry yet.** An upload is not counted against a quota (phase 3d), and one never published
