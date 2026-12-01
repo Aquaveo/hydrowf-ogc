@@ -354,6 +354,20 @@ class RemoteRegistry:
             view.own = view.own if view.own is not None else []
             view.read_again = self._clock() + min(self.ttl, RETRY_AFTER)
 
+    def own_now(self, owner: str, token: str) -> list[dict]:
+        """`owner`'s data legos as the registry holds them now (withdrawn ones left out), read with their token
+        and never cached: for a decision a view up to `ttl` old can't make (whether bytes may be deleted).
+        The bodies as stored. RegistryError when it can't be read: never an empty answer."""
+        try:
+            bodies = self._fetch(self.url, token)
+        except RegistryError:
+            raise
+        except Exception as err:           # unreachable, refused: its type only (never the token)
+            raise RegistryError(f"the lego registry at {self.url} can't be read: {type(err).__name__}") from err
+        if not isinstance(bodies, list):
+            raise RegistryError(f"the registry answered {type(bodies).__name__}, not a list of legos")
+        return [b for b in bodies if isinstance(b, dict) and b.get("kind") == "data" and b.get("owner") == owner]
+
     def public_snapshot(self) -> Snapshot:
         if self._due():
             if self._snapshot is not None:

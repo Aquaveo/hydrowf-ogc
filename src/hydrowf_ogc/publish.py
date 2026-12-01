@@ -54,7 +54,12 @@ class Unpublishable(Exception):
 
 
 def post(url: str, body: bytes, headers: dict[str, str]) -> tuple[int, object]:
-    """(status, JSON answer or text) of one POST to `url`: http(s) only, no redirect followed, no proxy,
+    """One POST to `url` (request)."""
+    return request("POST", url, body, headers)
+
+
+def request(method: str, url: str, body: bytes | None, headers: dict[str, str]) -> tuple[int, object]:
+    """(status, JSON answer or text) of one `method` request to `url`: http(s) only, no redirect followed, no proxy,
     bounded by MAX_ANSWER bytes, and in time as fetch_legos is: connecting (DNS, TCP, TLS) by the system
     resolver and TIMEOUT per address and for the handshake; from then on, sending the request and reading
     the answer is cut at DEADLINE seconds by the registry module's watchdog (a server sending a byte at a
@@ -78,7 +83,7 @@ def post(url: str, body: bytes, headers: dict[str, str]) -> tuple[int, object]:
         watchdog.watch(connection.sock)    # for https, the wrapped socket the answer is read from
         if watchdog.expired.is_set():      # the deadline passed while connecting: the cut missed this socket
             raise PublishUnavailable(too_slow)
-        connection.request("POST", parts.path or "/", body=body, headers=headers)
+        connection.request(method, parts.path or "/", body=body, headers=headers)
         response = connection.getresponse()
         raw = response.read(MAX_ANSWER + 1)
     except Exception as err:               # OSError, HTTPException, and SSL's ValueError/AttributeError on a cut

@@ -56,6 +56,7 @@ from starlette.routing import Route
 from hydrowf_core.auth import BearerAuth, bearer_from_env, bearer_token, groups_from
 from hydrowf_ogc.caller import acting_as, owner_from
 from hydrowf_ogc.credentials import IssuerUnavailable
+from hydrowf_ogc.deletes import Undeletable
 from hydrowf_ogc.manager import CredentialsUnavailable, Unpublishable
 from hydrowf_ogc.data import BucketUnavailable, NeedsToken, NoData
 from hydrowf_ogc.registry import RegistryError
@@ -336,6 +337,30 @@ def data_credentials(api: API, api_request: APIRequest, ns: str, name: str, vers
         return dict(NO_STORE), HTTPStatus.SERVICE_UNAVAILABLE, {"error": "read keys can't be issued right now"}
 
 
+def deleted(delete: Callable[[], dict]) -> Result:
+    """`delete()`'s answer (200), or why not: Undeletable's status and message (the registry's JSON as it said
+    it), 404 for someone else's job, 503 when the registry can't be read."""
+    try:
+        return dict(JSON), HTTPStatus.OK, delete()
+    except JobNotFoundError as err:
+        return dict(JSON), HTTPStatus.NOT_FOUND, {"error": str(err)}
+    except Undeletable as err:
+        return dict(JSON), err.status, err.message if isinstance(err.message, dict) else {"error": err.message}
+    except RegistryError as err:
+        LOGGER.warning("deleting: the registry can't be read: %s", err)
+        return dict(JSON), HTTPStatus.SERVICE_UNAVAILABLE, {"error": "the registry can't be read right now"}
+
+
+def data_delete(api: API, api_request: APIRequest, ns: str, name: str, version: str) -> Result:
+    """DELETE /data/{ns}/{name}/{version}: withdraw the caller's data lego and delete its bytes (deletes.py)."""
+    return deleted(lambda: api.manager.delete_data(f"{ns}/{name}", version))
+
+
+def job_output_delete(api: API, api_request: APIRequest, job_id: str, step: str, output: str) -> Result:
+    """DELETE /jobs/{id}/outputs/{step}/{output}: the caller's kept output, never published (deletes.py)."""
+    return deleted(lambda: api.manager.delete_output(job_id, step, output))
+
+
 def no_store(handle):
     """`handle` with Cache-Control: no-store on every answer (401s, format errors, server errors too), and
     GET only: HEAD would issue keys only to drop them, and other methods get this 405 rather than Starlette's."""
@@ -375,11 +400,13 @@ def create_app(config: dict, openapi: dict, bearer: BearerAuth | None) -> Starle
         Route(prefix + "/jobs/{job_id}/credentials", no_store(endpoint(api, bearer, {"GET": job_credentials}, False)),
               methods=["GET", "POST", "PUT", "PATCH", "DELETE"]),      # all answered (and no-store) by no_store
         route("/jobs/{job_id}/steps", {"GET": job_steps}),
+        route("/jobs/{job_id}/outputs/{step}/{output}", {"DELETE": job_output_delete}),
         route("/jobs/{job_id}/outputs/{step}/{output}/publish", {"POST": job_publish}),
         # Data legos: public ones open to anyone, a caller's own with their token (data.py)
         route("/datatypes", {"GET": data_types}, open_reads=True),
         route("/data", {"GET": data_list}, open_reads=True),
         route("/data/{ns}/{name}/{version}", {"GET": data_get}, open_reads=True),
+        route("/data/{ns}/{name}/{version}", {"DELETE": data_delete}),         # the caller's own: a token
         route("/data/{ns}/{name}/{version}/files/{path:path}", {"GET": data_file}, open_reads=True),
         Route(prefix + "/data/{ns}/{name}/{version}/credentials",
               no_store(endpoint(api, bearer, {"GET": data_credentials}, False)),
