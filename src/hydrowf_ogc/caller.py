@@ -12,7 +12,7 @@ on the Argo workflow, so it must be a valid Kubernetes label value.
 The verified token itself travels too (token()): the registry is read with it, so a caller's own private
 pipelines are among their processes (hydrowf_ogc.registry). It is never logged or stored.
 
-So do the token's Keycloak groups (groups()): a platform upload is sealed only for `tool-authors`, checked
+So do the token's Keycloak groups (groups()): a platform upload is published only for `tool-authors`, checked
 before anything is copied (the registry checks again when it is published).
 
 So does an execute request's `keep` (keep()): the step outputs to keep past the run. It is no part of OGC

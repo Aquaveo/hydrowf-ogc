@@ -15,7 +15,7 @@ pygeoapi builds every link as server.url + "/processes":
     GET    /jobs/{id}/steps                                          each step's status in their job
     POST   /jobs/{id}/outputs/{step}/{output}/publish                a kept output as a data lego of theirs
     POST   /data/uploads                                             write keys for a new upload (no-store)
-    POST   /data/uploads/{id}/seal                                   their upload as a data lego of theirs
+    POST   /data/uploads/{id}/publish                                their upload as a data lego of theirs
     DELETE /jobs/{id}
 
 API and its manager are built once, at startup (a bad manager config stops the service there).
@@ -249,8 +249,8 @@ def upload_start(api: API, api_request: APIRequest) -> Result:
         return dict(NO_STORE), HTTPStatus.SERVICE_UNAVAILABLE, {"error": "upload keys can't be issued right now"}
 
 
-def upload_seal(api: API, api_request: APIRequest, upload_id: str) -> Result:
-    """POST /data/uploads/{id}/seal: the caller's upload as a data lego of theirs (Uploads.seal). The body
+def upload_publish(api: API, api_request: APIRequest, upload_id: str) -> Result:
+    """POST /data/uploads/{id}/publish: the caller's upload as a data lego of theirs (Uploads.publish). The body
     names it: {id, version, title, type, description?, visibility?, extent?, file?, for?}; 201 and the
     stored lego, or the refusal's status and why."""
     headers = {"Content-Type": "application/json"}
@@ -259,7 +259,7 @@ def upload_seal(api: API, api_request: APIRequest, upload_id: str) -> Result:
     except ValueError:
         return headers, HTTPStatus.BAD_REQUEST, {"error": "the body is a JSON object"}
     try:
-        return headers, HTTPStatus.CREATED, api.manager.seal_upload(upload_id, request)
+        return headers, HTTPStatus.CREATED, api.manager.publish_upload(upload_id, request)
     except NoUploads as err:
         return headers, HTTPStatus.NOT_FOUND, {"error": str(err)}
     except Unpublishable as err:
@@ -308,7 +308,7 @@ def create_app(config: dict, openapi: dict, bearer: BearerAuth | None) -> Starle
         route("/jobs/{job_id}/steps", {"GET": job_steps}),
         route("/jobs/{job_id}/outputs/{step}/{output}/publish", {"POST": job_publish}),
         route("/data/uploads", {"POST": upload_start}),
-        route("/data/uploads/{upload_id}/seal", {"POST": upload_seal}),
+        route("/data/uploads/{upload_id}/publish", {"POST": upload_publish}),
     ])
     app.state.api = api
     return app

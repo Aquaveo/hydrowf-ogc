@@ -1,23 +1,23 @@
-"""Uploads: a user writes data into their own space with short-lived keys, then seals it as a data lego
+"""Uploads: a user writes data into their own space with short-lived keys, then publishes it as a data lego
 (hydrowf-core design user-data.md 5).
 
 1. start: a new upload id and STS write keys for users/<sub>/uploads/<upload id>/ only (credentials.upload_policy):
    put (multipart too), get and list there; nothing else, no delete.
 2. The client writes with any S3 client: one file, or many objects (a Zarr store, a folder of Parquet files).
-3. seal: the client names the lego ({id, version, title, type, ...}); the service sets its location,
-   users/<sub>/data/<ns>/<name>/<version>/<seal id>/[file] (platform/<ns>/<name>/<version>/<seal id>/[file] for
+3. publish: the client names the lego ({id, version, title, type, ...}); the service sets its location,
+   users/<sub>/data/<ns>/<name>/<version>/<copy id>/[file] (platform/<ns>/<name>/<version>/<copy id>/[file] for
    {"for": "platform"}, tool-authors only), checks it with hydrowf-core, copies the upload there server-side,
    publishes it to hydrowf-registry with the caller's token, and deletes the upload. A refusal (4xx) after the
-   copy deletes the copy and leaves the upload, so the client can seal again; after a 502/503 or an unexpected
+   copy deletes the copy and leaves the upload, so the client can publish again; after a 502/503 or an unexpected
    error the copy is kept and logged (the registry may have stored the lego with its answer lost).
 
 Uploads are copied, not published in place, because their keys can't be revoked: keys issued before the
-seal could still write for up to 15 minutes. No key covers data/ or platform/. Both the keys and the copies
+publish could still write for up to 15 minutes. No key covers data/ or platform/. Both the keys and the copies
 come from the writer identity (hydrowf-deploy local/s3-writer.sh; a role on EKS), never the bucket's admin.
 Nothing is stored here: an upload is its prefix, whose <sub> is the caller's own, so someone else's upload
 id is just an empty upload (404).
 
-pygeoapi config, under server.manager.connection (with `registry` and `publish`, which seals publish with):
+pygeoapi config, under server.manager.connection (with `registry` and `publish`, which it publishes with):
 
     uploads:
       role_arn: arn:aws:iam::123456789012:role/hydrowf-writer    # RustFS takes any ARN
@@ -51,8 +51,8 @@ from hydrowf_ogc.registry import LEGO
 
 LOGGER = logging.getLogger(__name__)
 UPLOAD_ID = re.compile(r"[0-9a-f]{32}")
-SEAL_FIELDS = {"id", "version", "title", "description", "type", "visibility", "extent", "file", "for"}
-MAX_OBJECTS = 10_000                       # objects one seal copies (a Zarr store of more: a follow-up)
+UPLOAD_FIELDS = {"id", "version", "title", "description", "type", "visibility", "extent", "file", "for"}
+MAX_OBJECTS = 10_000                       # objects one publish copies (a Zarr store of more: a follow-up)
 TOOL_AUTHORS = "tool-authors"              # the Keycloak group that publishes platform data
 S3_ERRORS = (BotoCoreError, ClientError, Boto3Error)
 
@@ -80,8 +80,8 @@ class Uploads:
         return {"upload_id": upload_id, "bucket": self.bucket, "prefix": prefix, "endpoint": self.endpoint,
                 "region": self.vendor.region, **issued}
 
-    def seal(self, owner: str, groups: frozenset[str], token: str | None, upload_id: str, request: object) -> dict:
-        """`owner`'s upload `upload_id` published as the data lego `request` names (SEAL_FIELDS): the
+    def publish(self, owner: str, groups: frozenset[str], token: str | None, upload_id: str, request: object) -> dict:
+        """`owner`'s upload `upload_id` published as the data lego `request` names (UPLOAD_FIELDS): the
         registry's stored lego, or Unpublishable (404 no such upload of theirs, or empty; 400 a bad
         request; 403 platform data from outside tool-authors; 422 a lego core refuses; 503 the bucket or
         registry can't take it; the registry's refusals as stored() maps them).
@@ -92,7 +92,7 @@ class Uploads:
         if not UPLOAD_ID.fullmatch(upload_id):
             raise Unpublishable(404, f"no upload {upload_id}")
         lego, file = self._lego_for(owner, groups, request)
-        what = f"sealing upload {upload_id}"
+        what = f"publishing upload {upload_id}"
         source = self.prefix(owner, upload_id)
         names = self._names(source, what)
         if not names:
@@ -114,20 +114,20 @@ class Uploads:
             LOGGER.error("%s: publishing failed unexpectedly; keeping the copy %s (%d objects)", what, dest,
                          len(copied))
             raise
-        self._delete([source + name for name in names], f"{what} (sealed: removing the upload)")
+        self._delete([source + name for name in names], f"{what} (published: removing the upload)")
         return answer
 
     def _lego_for(self, owner: str, groups: frozenset[str], request: object) -> tuple[dict, str | None]:
-        """The data lego a seal request names, with the location this service sets, checked by hydrowf-core,
+        """The data lego a publish request names, with the location this service sets, checked by hydrowf-core,
         and the request's `file`: before anything is read, so a bad id never names a key. Unpublishable
         (400, 403, 422) otherwise."""
-        if not isinstance(request, dict) or not set(request) <= SEAL_FIELDS:
-            raise Unpublishable(400, f"the body is a JSON object of {', '.join(sorted(SEAL_FIELDS))}")
+        if not isinstance(request, dict) or not set(request) <= UPLOAD_FIELDS:
+            raise Unpublishable(400, f"the body is a JSON object of {', '.join(sorted(UPLOAD_FIELDS))}")
         where, file = request.get("for", "user"), request.get("file")
         if where not in ("user", "platform"):
             raise Unpublishable(400, 'for is "user" (the default) or "platform"')
         if where == "platform" and TOOL_AUTHORS not in groups:
-            raise Unpublishable(403, f"platform data is sealed for the {TOOL_AUTHORS} group only")
+            raise Unpublishable(403, f"platform data is published by the {TOOL_AUTHORS} group only")
         if file is not None and not (isinstance(file, str) and file and clean_key(file) and not file.endswith("/")):
             raise Unpublishable(400, "file is the path of one uploaded object, relative to the upload")
         lego_id, version = request.get("id"), request.get("version")
@@ -165,7 +165,7 @@ class Uploads:
 
     def _copy(self, source: str, dest: str, names: list[str], what: str) -> list[str]:
         """Copy each object (multipart above boto3's threshold); the keys written. On a failure, what was
-        copied is deleted and the seal is a 503."""
+        copied is deleted and the publish is a 503."""
         copied: list[str] = []
         try:
             for name in names:
@@ -178,7 +178,7 @@ class Uploads:
         return copied
 
     def _delete(self, keys: list[str], what: str) -> None:
-        """Delete `keys`, 1000 at a time. A failure is logged, not raised: the seal's answer stands. What is
+        """Delete `keys`, 1000 at a time. A failure is logged, not raised: the publish's answer stands. What is
         left is unreferenced bytes: an upload's go with the uploads expiry rule; a copy's stay until removed."""
         for start in range(0, len(keys), 1000):
             batch = keys[start:start + 1000]
@@ -202,7 +202,7 @@ def uploads_from(section: object, bucket: str, publisher: Publisher | None,
     if not isinstance(section, dict) or not set(section) <= fields:
         raise ValueError(f"uploads: {section!r} is not {{{', '.join(sorted(fields))}}}")
     if publisher is None:
-        raise ValueError("uploads: seals publish to hydrowf-registry: set `registry` and `publish` too")
+        raise ValueError("uploads: uploads are published to hydrowf-registry: set `registry` and `publish` too")
     if section.get("s3_endpoint") is not None and not isinstance(section["s3_endpoint"], str):
         raise ValueError(f"uploads: s3_endpoint {section['s3_endpoint']!r} is not text")
     vendor = vendor_of("uploads", {k: v for k, v in section.items() if k != "s3_endpoint"}, fields - {"s3_endpoint"},

@@ -1,4 +1,4 @@
-"""Uploads: write keys for one upload, and sealing it as a data lego (hydrowf-core design user-data.md 5)."""
+"""Uploads: write keys for one upload, and publishing it as a data lego (hydrowf-core design user-data.md 5)."""
 import copy
 import json
 
@@ -22,9 +22,9 @@ from hydrowf_ogc.uploads import NoUploads, Uploads, uploads_from
 
 B = "my-bucket"
 UID = "a" * 32
-SEAL = "5" * 32
+COPY = "5" * 32
 UP = f"users/{ME}/uploads/{UID}/"
-DEST = f"users/{ME}/data/alice/region/1.0.0/{SEAL}/"
+DEST = f"users/{ME}/data/alice/region/1.0.0/{COPY}/"
 NAMED = {"id": "alice/region", "version": "1.0.0", "title": "My region",
          "type": {"id": "hydrowf/hydrofabric-gpkg", "version": "1.0.0"}}
 
@@ -68,8 +68,8 @@ class FakeS3:
         return {}
 
 
-def uploads(objects=None, publisher=None, sts=None, fail=None, ids=(SEAL,)):
-    """`ids`: what new_id hands out, in order (start takes an upload id, seal a seal id)."""
+def uploads(objects=None, publisher=None, sts=None, fail=None, ids=(COPY,)):
+    """`ids`: what new_id hands out, in order (start takes an upload id, publish a copy id)."""
     ids = iter(ids)
     return Uploads(Vendor(sts or StubSTS(), "arn:aws:iam::0:role/hydrowf-writer", region="us-west-2"),
                    FakeS3(objects, fail), B, publisher or FakePublisher(), "https://s3.example.org",
@@ -80,8 +80,8 @@ def upload_with(**files):
     return {UP + name: body for name, body in (files or {"region.gpkg": b"gpkg"}).items()}
 
 
-def seal(u, request=NAMED, groups=frozenset(), upload_id=UID, owner=ME):
-    return u.seal(owner, groups, "the-users-token", upload_id, request)
+def publish(u, request=NAMED, groups=frozenset(), upload_id=UID, owner=ME):
+    return u.publish(owner, groups, "the-users-token", upload_id, request)
 
 
 # ---- the write keys
@@ -116,12 +116,12 @@ def test_an_sts_failure_is_issuer_unavailable():
         uploads(sts=StubSTS(error=denied("AssumeRole")), ids=(UID,)).start(ME)
 
 
-# ---- sealing: what is published, and where the bytes go
+# ---- publishing: what is published, and where the bytes go
 
 
-def test_a_sealed_upload_is_copied_under_data_published_and_removed():
+def test_a_published_upload_is_copied_under_data_published_and_removed():
     u = uploads(upload_with(**{"region.gpkg": b"gpkg", "meta/a.json": b"{}"}))
-    answer = seal(u, {**NAMED, "file": "region.gpkg", "visibility": "public"})
+    answer = publish(u, {**NAMED, "file": "region.gpkg", "visibility": "public"})
     [(lego, user_token)] = u.publisher.sent
     assert user_token == "the-users-token" and lego["location"] == DEST + "region.gpkg"
     assert lego["kind"] == "data" and lego["visibility"] == "public" and "file" not in lego
@@ -129,23 +129,23 @@ def test_a_sealed_upload_is_copied_under_data_published_and_removed():
     assert answer["location"] == DEST + "region.gpkg"
 
 
-def test_without_file_the_location_is_the_sealed_folder():
+def test_without_file_the_location_is_the_published_folder():
     u = uploads(upload_with(**{"zarr/.zgroup": b"{}", "zarr/0.0": b"x"}))
-    seal(u)
+    publish(u)
     assert u.publisher.sent[0][0]["location"] == DEST
 
 
-def test_platform_data_is_sealed_under_platform_for_tool_authors():
+def test_platform_data_is_published_under_platform_for_tool_authors():
     u = uploads(upload_with())
-    seal(u, {**NAMED, "id": "hydrowf/region", "for": "platform"}, groups=frozenset({"tool-authors"}))
-    assert u.publisher.sent[0][0]["location"] == f"platform/hydrowf/region/1.0.0/{SEAL}/"
-    assert list(u.s3.objects) == [f"platform/hydrowf/region/1.0.0/{SEAL}/region.gpkg"]
+    publish(u, {**NAMED, "id": "hydrowf/region", "for": "platform"}, groups=frozenset({"tool-authors"}))
+    assert u.publisher.sent[0][0]["location"] == f"platform/hydrowf/region/1.0.0/{COPY}/"
+    assert list(u.s3.objects) == [f"platform/hydrowf/region/1.0.0/{COPY}/region.gpkg"]
 
 
 def test_platform_data_from_outside_tool_authors_is_refused_before_anything_is_read():
     u = uploads(upload_with())
     with pytest.raises(Unpublishable) as err:
-        seal(u, {**NAMED, "for": "platform"}, groups=frozenset({"usu-hydrology"}))
+        publish(u, {**NAMED, "for": "platform"}, groups=frozenset({"usu-hydrology"}))
     assert err.value.status == 403 and u.s3.calls == [] and u.publisher.sent == []
 
 
@@ -156,7 +156,7 @@ def test_platform_data_from_outside_tool_authors_is_refused_before_anything_is_r
 def test_an_upload_id_that_isnt_one_is_a_404(upload_id):
     u = uploads(upload_with())
     with pytest.raises(Unpublishable) as err:
-        seal(u, upload_id=upload_id)
+        publish(u, upload_id=upload_id)
     assert err.value.status == 404 and u.s3.calls == []
 
 
@@ -165,7 +165,7 @@ def test_an_empty_or_someone_elses_upload_is_a_404():
     for objects in ({}, theirs):
         u = uploads(objects)
         with pytest.raises(Unpublishable) as err:
-            seal(u)
+            publish(u)
         assert err.value.status == 404 and u.publisher.sent == [] and u.s3.objects == objects
 
 
@@ -181,10 +181,10 @@ def test_an_empty_or_someone_elses_upload_is_a_404():
     ({**NAMED, "id": "alice/../bob"}, 422),
     ({**NAMED, "version": 1}, 422),
 ])
-def test_a_bad_seal_request_is_refused_and_nothing_is_copied(body, status):
+def test_a_bad_publish_request_is_refused_and_nothing_is_copied(body, status):
     u = uploads(upload_with())
     with pytest.raises(Unpublishable) as err:
-        seal(u, body)
+        publish(u, body)
     assert err.value.status == status and "copy" not in u.s3.calls and u.publisher.sent == []
     assert u.s3.objects == upload_with()
 
@@ -193,14 +193,14 @@ def test_a_bad_seal_request_is_refused_and_nothing_is_copied(body, status):
 def test_an_upload_holding_a_name_that_isnt_a_plain_key_is_refused(name):
     u = uploads({**upload_with(), UP + name: b"x"})
     with pytest.raises(Unpublishable) as err:
-        seal(u)
+        publish(u)
     assert err.value.status == 400 and "copy" not in u.s3.calls and u.publisher.sent == []
 
 
 def test_an_object_named_like_the_upload_itself_is_refused():
     u = uploads({**upload_with(), UP: b""})                 # a key equal to the prefix: an empty name
     with pytest.raises(Unpublishable) as err:
-        seal(u)
+        publish(u)
     assert err.value.status == 400 and "copy" not in u.s3.calls
 
 
@@ -208,7 +208,7 @@ def test_an_upload_over_max_objects_is_refused(monkeypatch):
     monkeypatch.setattr(uploads_module, "MAX_OBJECTS", 2)
     u = uploads(upload_with(a=b"1", b=b"2", c=b"3"))
     with pytest.raises(Unpublishable) as err:
-        seal(u)
+        publish(u)
     assert err.value.status == 400 and "copy" not in u.s3.calls
 
 
@@ -223,7 +223,7 @@ def test_an_upload_over_max_objects_is_refused(monkeypatch):
 def test_a_registry_refusal_deletes_the_copy_and_keeps_the_upload(publisher, status):
     u = uploads(upload_with(), publisher=publisher)
     with pytest.raises(Unpublishable) as err:
-        seal(u)
+        publish(u)
     assert err.value.status == status and u.s3.objects == upload_with()
 
 
@@ -235,7 +235,7 @@ def test_an_unknown_registry_answer_keeps_the_copy_and_the_upload(publisher, sta
     """The registry may have stored it with its answer lost: a lego must not name bytes that are gone."""
     u = uploads(upload_with(), publisher=publisher)
     with pytest.raises(Unpublishable) as err:
-        seal(u)
+        publish(u)
     assert err.value.status == status and "db.internal" not in str(err.value.message)
     assert u.s3.objects == {**upload_with(), DEST + "region.gpkg": b"gpkg"} and "keeping the copy" in caplog.text
 
@@ -243,34 +243,34 @@ def test_an_unknown_registry_answer_keeps_the_copy_and_the_upload(publisher, sta
 def test_an_unexpected_publish_error_keeps_the_copy_and_is_raised(caplog):
     u = uploads(upload_with(), publisher=FakePublisher(error=ValueError("SSL went away")))
     with pytest.raises(ValueError):
-        seal(u)
+        publish(u)
     assert DEST + "region.gpkg" in u.s3.objects and "keeping the copy" in caplog.text
 
 
 def test_a_refusal_whose_copy_cant_be_removed_is_logged_and_still_refused(caplog):
     u = uploads(upload_with(), publisher=FakePublisher(status=409, answer={"detail": "exists"}), fail={"delete": 0})
     with pytest.raises(Unpublishable) as err:
-        seal(u)
+        publish(u)
     assert err.value.status == 409 and "not deleted" in caplog.text and UP + "region.gpkg" in u.s3.objects
 
 
 def test_a_copy_that_fails_midway_removes_what_was_copied_and_never_publishes():
     u = uploads(upload_with(a=b"1", b=b"2", c=b"3"), fail={"copy": 2})
     with pytest.raises(Unpublishable) as err:
-        seal(u)
+        publish(u)
     assert err.value.status == 503 and u.publisher.sent == [] and u.s3.objects == upload_with(a=b"1", b=b"2", c=b"3")
 
 
 def test_a_bucket_that_cant_be_listed_is_a_503():
     u = uploads(upload_with(), fail={"list": 0})
     with pytest.raises(Unpublishable) as err:
-        seal(u)
+        publish(u)
     assert err.value.status == 503 and u.publisher.sent == []
 
 
-def test_a_sealed_upload_that_cant_be_removed_is_still_sealed(caplog):
+def test_a_published_upload_that_cant_be_removed_still_stands(caplog):
     u = uploads(upload_with(), fail={"delete": 0})
-    assert seal(u)["location"] == DEST
+    assert publish(u)["location"] == DEST
     assert DEST + "region.gpkg" in u.s3.objects and "not deleted" in caplog.text
 
 
@@ -315,12 +315,12 @@ def test_half_a_writer_key_fails_at_startup(monkeypatch):
 # ---- the manager: the caller's own space
 
 
-def test_the_manager_starts_and_seals_for_the_caller():
+def test_the_manager_starts_and_publishs_for_the_caller():
     m = manager()
-    m.uploads = uploads(upload_with(), ids=(UID, SEAL))
+    m.uploads = uploads(upload_with(), ids=(UID, COPY))
     with caller.acting_as(ME, "the-users-token", groups=frozenset({"tool-authors"})):
         assert m.start_upload()["prefix"] == UP
-        assert m.seal_upload(UID, {**NAMED, "id": "hydrowf/region", "for": "platform"})["location"].startswith(
+        assert m.publish_upload(UID, {**NAMED, "id": "hydrowf/region", "for": "platform"})["location"].startswith(
             "platform/hydrowf/region/")
 
 
@@ -343,7 +343,7 @@ def http(monkeypatch):
     monkeypatch.delenv("HYDROWF_REGISTRY_URL", raising=False)
     config = get_config()
     config["server"]["manager"].update(runtime=StepRuntime([]), registry_fetch=TokenRegistry(),
-                                       uploads=uploads(upload_with(), ids=(UID, SEAL, SEAL)))
+                                       uploads=uploads(upload_with(), ids=(UID, COPY, COPY)))
     config["server"]["manager"]["connection"]["registry"] = {"url": "http://registry.test", "ttl": 1}
     config["resources"] = {}
     app = service.create_app(config, get_oas(copy.deepcopy(config)), BearerAuth(ISSUER, AUDIENCE, keys=StubKeys()))
@@ -361,20 +361,21 @@ def test_the_route_hands_out_keys_nothing_may_cache(http):
     assert response.json()["prefix"] == UP and response.json()["secret_access_key"] == "SK"
 
 
-def test_the_route_seals_for_the_tokens_owner_with_its_groups(http):
+def test_the_route_publishs_for_the_tokens_owner_with_its_groups(http):
     client, u = http
     body = {**NAMED, "id": "hydrowf/region", "for": "platform"}
-    response = client.post(f"/ogc/data/uploads/{UID}/seal", json=body, headers=auth(sub=ME, groups=["/tool-authors"]))
+    response = client.post(f"/ogc/data/uploads/{UID}/publish", json=body,
+                           headers=auth(sub=ME, groups=["/tool-authors"]))
     assert response.status_code == 201 and response.json()["location"].startswith("platform/hydrowf/region/")
 
 
 @pytest.mark.parametrize("path, headers, body, status", [
     ("/ogc/data/uploads", "nobody", None, 401),
-    (f"/ogc/data/uploads/{UID}/seal", "nobody", NAMED, 401),
-    (f"/ogc/data/uploads/{UID}/seal", "someone", NAMED, 404),                   # their prefix is empty
-    (f"/ogc/data/uploads/{UID}/seal", "me", b"not json", 400),
-    (f"/ogc/data/uploads/{UID}/seal", "me", {**NAMED, "for": "platform"}, 403),  # no tool-authors group
-    (f"/ogc/data/uploads/{UID}/seal", "me", {**NAMED, "keep": 5}, 400),          # keep is execution's only
+    (f"/ogc/data/uploads/{UID}/publish", "nobody", NAMED, 401),
+    (f"/ogc/data/uploads/{UID}/publish", "someone", NAMED, 404),                   # their prefix is empty
+    (f"/ogc/data/uploads/{UID}/publish", "me", b"not json", 400),
+    (f"/ogc/data/uploads/{UID}/publish", "me", {**NAMED, "for": "platform"}, 403),  # no tool-authors group
+    (f"/ogc/data/uploads/{UID}/publish", "me", {**NAMED, "keep": 5}, 400),          # keep is execution's only
 ])
 def test_the_routes_refuse(http, path, headers, body, status):
     client, u = http
@@ -388,7 +389,7 @@ def test_a_service_without_uploads_answers_404(http):
     client, _ = http
     client.app.state.api.manager.uploads = None
     assert client.post("/ogc/data/uploads", headers=auth(sub=ME)).status_code == 404
-    assert client.post(f"/ogc/data/uploads/{UID}/seal", json=NAMED, headers=auth(sub=ME)).status_code == 404
+    assert client.post(f"/ogc/data/uploads/{UID}/publish", json=NAMED, headers=auth(sub=ME)).status_code == 404
 
 
 def test_an_sts_failure_on_the_route_is_a_503_and_no_store(http):

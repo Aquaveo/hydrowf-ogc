@@ -72,7 +72,7 @@ def session_policy(bucket: str, keys: list[str]) -> dict:
 def upload_policy(bucket: str, prefix: str) -> dict:
     """Write access to one upload, `prefix` (ending in "/"): PutObject (multipart included), GetObject, and
     aborting or listing its own multipart parts under it; ListBucket only under it. No DeleteObject, and no
-    other key: a sealed copy (data/, platform/) is out of reach (hydrowf-core design user-data.md 5, 10)."""
+    other key: a published copy (data/, platform/) is out of reach (hydrowf-core design user-data.md 5, 10)."""
     if not prefix.endswith("/") or "*" in prefix or "?" in prefix:
         raise ValueError(f"an upload prefix ends in / and holds no policy wildcard: {prefix!r}")
     return {"Version": "2012-10-17", "Statement": [

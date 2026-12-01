@@ -304,7 +304,7 @@ with service accounts on, the realm role `produced-by-writer` in its service-acc
 
 ## Uploads
 
-A user puts their own data in their space and seals it as a data lego of theirs
+A user puts their own data in their space and publishes it as a data lego of theirs
 ([uploads.py](../src/hydrowf_ogc/uploads.py), hydrowf-core design `user-data.md` 5):
 
 1. `POST /ogc/data/uploads` (a bearer token): `201` with an `upload_id`, the `bucket`, the `prefix`
@@ -312,9 +312,9 @@ A user puts their own data in their space and seals it as a data lego of theirs
    too), get and list under that prefix, for 15 minutes; `Cache-Control: no-store` on every answer that
    carries keys.
 2. The client writes there with any S3 client: one file, or many objects (a Zarr store, Parquet files).
-   Object names are plain keys (letters, digits, `-`, `_`, `.`, `/`; no empty, `.` or `..` part): a seal
-   refuses an upload holding any other name (`400`), since each name becomes part of a sealed key.
-3. `POST /ogc/data/uploads/{upload id}/seal` names the lego:
+   Object names are plain keys (letters, digits, `-`, `_`, `.`, `/`; no empty, `.` or `..` part): publishing
+   refuses an upload holding any other name (`400`), since each name becomes part of a published key.
+3. `POST /ogc/data/uploads/{upload id}/publish` names the lego:
 
    ```json
    {"id": "alice/my-region", "version": "1.0.0", "title": "My region", "file": "region.gpkg",
@@ -322,27 +322,27 @@ A user puts their own data in their space and seals it as a data lego of theirs
    ```
 
    (`id`, `version`, `title`, `type`, and optionally `description`, `visibility`, `extent`, `file`, `for`;
-   anything else is `400`). The service sets the `location`, `users/<sub>/data/<ns>/<name>/<version>/<seal id>/`
+   anything else is `400`). The service sets the `location`, `users/<sub>/data/<ns>/<name>/<version>/<copy id>/`
    plus `file` when given (one uploaded object; without it the lego is the whole folder), checks the lego with
    hydrowf-core (`422` before anything is copied), copies the upload there server-side, publishes it to
    hydrowf-registry with the caller's token, and deletes the upload: `201` and the stored lego.
 
-The copy is what makes a seal final: upload keys can't be revoked and still write for up to 15 minutes, and no key
+The copy is what makes publishing final: upload keys can't be revoked and still write for up to 15 minutes, and no key
 covers `data/` or `platform/`. An upload id that isn't the caller's (their prefix is empty) or an empty upload is
-`404`, and so, usually, is one already sealed: not when its removal failed (logged; the seal stands), when the
-client wrote to it again with keys still valid, or for two seals at once, each of which then makes its own lego.
-A copy that fails is removed and the seal is `503`. A registry refusal (`4xx`) removes the copy and keeps the
-upload, so the client can fix the request and seal again (the refusals map as for publishing a kept output).
+`404`, and so, usually, is one already published: not when its removal failed (logged; the lego stands), when the
+client wrote to it again with keys still valid, or for two publishes at once, each of which then makes its own lego.
+A copy that fails is removed and the answer is `503`. A registry refusal (`4xx`) removes the copy and keeps the
+upload, so the client can fix the request and publish again (the refusals map as for publishing a kept output).
 After a `502` or `503` from the registry, or an unexpected error, the copy is kept and logged: the registry may
 have stored the lego with its answer lost, and its location must still name bytes (the design removed the copy
-here; a lego naming nothing can't be repaired, since versions are immutable). The seal copies one object at a
+here; a lego naming nothing can't be repaired, since versions are immutable). Publishing copies one object at a
 time within the request; Content-Type and metadata are kept (checked on kind, multipart copies too).
 
-**Platform data**: `"for": "platform"` seals to `platform/<ns>/<name>/<version>/<seal id>/` instead, for callers
+**Platform data**: `"for": "platform"` publishes to `platform/<ns>/<name>/<version>/<copy id>/` instead, for callers
 whose token names the `tool-authors` group (`403` otherwise, before anything is read); the registry checks again.
-The upload itself is the same either way, so `for` is the seal's (the design put it on the upload).
+The upload itself is the same either way, so `for` is the publish request's (the design put it on the upload).
 
-Config, under `server.manager.connection` (with `registry` and `publish`: seals are published):
+Config, under `server.manager.connection` (with `registry` and `publish`: uploads are published):
 
 ```yaml
 uploads:
@@ -464,10 +464,10 @@ Verified earlier through the Tethys portal, with the same manager code:
 - **A kept output's key is an input only while its job exists.** Published, it is a data lego, an input by
   `{data: …}` for good; passing its `s3://` key once its job is gone, and deleting it, come next
   (hydrowf-core design `user-data.md` 6.4, 6.5).
-- **A seal kept after an unknown registry answer** stays in `data/` if the registry stored nothing; it is
+- **A copy kept after an unknown registry answer** stays in `data/` if the registry stored nothing; it is
   logged with its prefix for an operator (a sweep against the registry is a follow-up).
-- **Uploads: no quota or expiry yet.** An upload is not counted against a quota (phase 3d), and one never sealed
-  stays until the uploads expiry rule comes (with `AbortIncompleteMultipartUpload` for parts left behind). A seal
+- **Uploads: no quota or expiry yet.** An upload is not counted against a quota (phase 3d), and one never published
+  stays until the uploads expiry rule comes (with `AbortIncompleteMultipartUpload` for parts left behind). Publishing
   copies at most 10 000 objects; a bigger Zarr store is a follow-up.
 - **An upload's STAC Item** from its `manifest.json` comes with the catalog (phase 4).
 - **The writer's policy overlaps a step named `data` or `uploads`.** IAM's `*` spans `/`, so
@@ -501,7 +501,7 @@ Verified earlier through the Tethys portal, with the same manager code:
 - **Runs from before formats follow the data lego's latest version.** A run records the data lego
   version of each output (`hydrowf/formats`), and its Item follows that version. Older runs, and runs
   whose recorded version is no longer offered, use the latest STAC version of the data lego instead.
-- **Inputs are job outputs, shared data or data legos** (`{data: …}`, sealed uploads among them); a deleted
+- **Inputs are job outputs, shared data or data legos** (`{data: …}`, published uploads among them); a deleted
   or expired job's outputs can no longer be passed as inputs.
 - **An input can expire before it is read.** Argo fetches a step's inputs when its pod starts, which
   can be much later than the submit. If the job that made an input reaches `retention.days` in

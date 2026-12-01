@@ -522,11 +522,11 @@ class ArgoManager(BaseManager):
             raise NoUploads("this service takes no uploads (no `uploads` section)")
         return self.uploads.start(caller.owner())
 
-    def seal_upload(self, upload_id: str, request: object) -> dict:
-        """The caller's upload `upload_id` sealed as the data lego `request` names (Uploads.seal)."""
+    def publish_upload(self, upload_id: str, request: object) -> dict:
+        """The caller's upload `upload_id` published as the data lego `request` names (Uploads.publish)."""
         if self.uploads is None:
             raise NoUploads("this service takes no uploads (no `uploads` section)")
-        return self.uploads.seal(caller.owner(), caller.groups(), caller.identity()[1], upload_id, request)
+        return self.uploads.publish(caller.owner(), caller.groups(), caller.identity()[1], upload_id, request)
 
     def get_job_credentials(self, job_id: str) -> dict:
         """Read keys for the caller's succeeded job's outputs (credentials.py): short-lived, read-only, and
