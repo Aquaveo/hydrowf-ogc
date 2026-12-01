@@ -197,5 +197,6 @@ def test_a_render_precondition_failing_is_the_services_fault_not_the_callers(mon
     m = manager()
     with pytest.raises(ProcessorExecuteError) as err:
         m.execute_process("ngiab-simulation", INPUTS)
-    assert not isinstance(err.value, BadExecuteRequest) and "plain key part" not in err.value.user_msg
+    assert not isinstance(err.value, BadExecuteRequest) and err.value.http_status_code == 500
+    assert "plain key part" not in err.value.user_msg
     assert "rendering ngiab-simulation" in caplog.text and m.runtime.submitted == []
