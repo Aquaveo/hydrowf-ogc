@@ -14,6 +14,9 @@ pygeoapi builds every link as server.url + "/processes":
     GET    /jobs/{id}/credentials                                    read keys for their job's outputs (no-store)
     GET    /jobs/{id}/steps                                          each step's status in their job
     POST   /jobs/{id}/outputs/{step}/{output}/publish                a kept output as a data lego of theirs
+    GET    /datatypes  /data[?type=&owner=me]  /data/{ns}/{name}/{v}  open: public data; their own with a token
+    GET    /data/{ns}/{name}/{v}/files/{path}                        a 302 to a presigned GET of that file
+    GET    /data/{ns}/{name}/{v}/credentials                         read keys for its location (no-store)
     POST   /data/uploads                                             write keys for a new upload (no-store)
     POST   /data/uploads/{id}/publish                                their upload as a data lego of theirs
     DELETE /jobs/{id}
@@ -54,6 +57,8 @@ from hydrowf_core.auth import BearerAuth, bearer_from_env, bearer_token, groups_
 from hydrowf_ogc.caller import acting_as, owner_from
 from hydrowf_ogc.credentials import IssuerUnavailable
 from hydrowf_ogc.manager import CredentialsUnavailable, Unpublishable
+from hydrowf_ogc.data import BucketUnavailable, NeedsToken, NoData
+from hydrowf_ogc.registry import RegistryError
 from hydrowf_ogc.uploads import NoUploads
 
 LOGGER = logging.getLogger(__name__)
@@ -269,6 +274,68 @@ def upload_publish(api: API, api_request: APIRequest, upload_id: str) -> Result:
         return headers, err.status, message
 
 
+JSON = {"Content-Type": "application/json"}
+
+
+def data_answer(read: Callable[[], object]) -> Result:
+    """`read()`'s answer as JSON, or the refusal: 404 for data the caller may not use, 401 for owner=me
+    without a token, 503 when the registry or the bucket can't be read."""
+    try:
+        return dict(JSON), HTTPStatus.OK, read()
+    except NoData as err:
+        return dict(JSON), HTTPStatus.NOT_FOUND, {"error": str(err)}
+    except NeedsToken as err:
+        return {**JSON, "WWW-Authenticate": "Bearer"}, HTTPStatus.UNAUTHORIZED, {"error": str(err)}
+    except RegistryError as err:
+        LOGGER.warning("data: the registry can't be read: %s", err)
+        return dict(JSON), HTTPStatus.SERVICE_UNAVAILABLE, {"error": "the registry can't be read right now"}
+    except BucketUnavailable as err:
+        LOGGER.warning("data: the bucket can't be read: %s", err)
+        return dict(JSON), HTTPStatus.SERVICE_UNAVAILABLE, {"error": "the data can't be read right now"}
+
+
+def data_types(api: API, api_request: APIRequest) -> Result:
+    """GET /datatypes: the datatypes the caller may use (public, and their own with a token)."""
+    return data_answer(lambda: {"datatypes": api.manager.list_datatypes()})
+
+
+def data_list(api: API, api_request: APIRequest) -> Result:
+    """GET /data[?type=<datatype id>&owner=me]: the data legos the caller may use."""
+    params = api_request.params
+    if params.get("owner") not in (None, "me"):
+        return dict(JSON), HTTPStatus.BAD_REQUEST, {"error": "owner is me, or left out"}
+    return data_answer(lambda: {"data": api.manager.list_data(api.base_url, params.get("type") or None,
+                                                              params.get("owner") == "me")})
+
+
+def data_get(api: API, api_request: APIRequest, ns: str, name: str, version: str) -> Result:
+    """GET /data/{ns}/{name}/{version}: one data lego, its links and files."""
+    return data_answer(lambda: api.manager.get_data(f"{ns}/{name}", version, api.base_url))
+
+
+def data_file(api: API, api_request: APIRequest, ns: str, name: str, version: str, path: str) -> Result:
+    """GET /data/{ns}/{name}/{version}/files/{path}: a 302 to a presigned GET of that file. The address is
+    stable (catalog links don't expire); the signed one isn't, so the redirect is no-store."""
+    headers, status, answer = data_answer(lambda: api.manager.data_file_url(f"{ns}/{name}", version, path))
+    if status != HTTPStatus.OK:
+        return headers, status, answer
+    return {"Location": str(answer), "Cache-Control": "no-store"}, HTTPStatus.FOUND, b""
+
+
+def data_credentials(api: API, api_request: APIRequest, ns: str, name: str, version: str) -> Result:
+    """GET /data/{ns}/{name}/{version}/credentials: read keys for its location (no-store, a token needed)."""
+    try:
+        return dict(NO_STORE), HTTPStatus.OK, api.manager.data_credentials(f"{ns}/{name}", version)
+    except (NoData, CredentialsUnavailable) as err:
+        return dict(NO_STORE), HTTPStatus.NOT_FOUND, {"error": str(err)}
+    except (RegistryError, BucketUnavailable) as err:
+        LOGGER.warning("data credentials: the registry or the bucket can't be read: %s", err)
+        return dict(NO_STORE), HTTPStatus.SERVICE_UNAVAILABLE, {"error": "read keys can't be issued right now"}
+    except IssuerUnavailable as err:
+        LOGGER.warning("data credentials for %s/%s@%s: %s", ns, name, version, err)
+        return dict(NO_STORE), HTTPStatus.SERVICE_UNAVAILABLE, {"error": "read keys can't be issued right now"}
+
+
 def no_store(handle):
     """`handle` with Cache-Control: no-store on every answer (401s, format errors, server errors too), and
     GET only: HEAD would issue keys only to drop them, and other methods get this 405 rather than Starlette's."""
@@ -309,6 +376,14 @@ def create_app(config: dict, openapi: dict, bearer: BearerAuth | None) -> Starle
               methods=["GET", "POST", "PUT", "PATCH", "DELETE"]),      # all answered (and no-store) by no_store
         route("/jobs/{job_id}/steps", {"GET": job_steps}),
         route("/jobs/{job_id}/outputs/{step}/{output}/publish", {"POST": job_publish}),
+        # Data legos: public ones open to anyone, a caller's own with their token (data.py)
+        route("/datatypes", {"GET": data_types}, open_reads=True),
+        route("/data", {"GET": data_list}, open_reads=True),
+        route("/data/{ns}/{name}/{version}", {"GET": data_get}, open_reads=True),
+        route("/data/{ns}/{name}/{version}/files/{path:path}", {"GET": data_file}, open_reads=True),
+        Route(prefix + "/data/{ns}/{name}/{version}/credentials",
+              no_store(endpoint(api, bearer, {"GET": data_credentials}, False)),
+              methods=["GET", "POST", "PUT", "PATCH", "DELETE"]),      # all answered (and no-store) by no_store
         route("/data/uploads", {"POST": upload_start}),
         route("/data/uploads/{upload_id}/publish", {"POST": upload_publish}),
     ])
