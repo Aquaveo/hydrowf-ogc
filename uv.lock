@@ -536,6 +536,7 @@ dependencies = [
 dev = [
     { name = "flake8" },
     { name = "httpx" },
+    { name = "jsonschema" },
     { name = "pytest" },
 ]
 
@@ -552,6 +553,7 @@ requires-dist = [
 dev = [
     { name = "flake8", specifier = ">=7" },
     { name = "httpx", specifier = ">=0.28.1" },
+    { name = "jsonschema", specifier = ">=4.18" },
     { name = "pytest", specifier = ">=8" },
 ]
 

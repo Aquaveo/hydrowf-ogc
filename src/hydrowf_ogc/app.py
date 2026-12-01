@@ -54,7 +54,9 @@ from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
 from hydrowf_core.auth import BearerAuth, bearer_from_env, bearer_token, groups_from
+from hydrowf_ogc import catalog
 from hydrowf_ogc.caller import acting_as, owner_from
+from hydrowf_ogc.caller import identity as caller_identity
 from hydrowf_ogc.credentials import IssuerUnavailable
 from hydrowf_ogc.deletes import Undeletable
 from hydrowf_ogc.manager import CredentialsUnavailable, Unpublishable
@@ -368,6 +370,117 @@ def job_output_delete(api: API, api_request: APIRequest, job_id: str, step: str,
     return deleted(lambda: api.manager.delete_output(job_id, step, output))
 
 
+CORS = {"Access-Control-Allow-Origin": "*"}        # the catalog is read by STAC Browser from another origin
+
+
+def stac_answer(api: API, read: Callable[[list[dict], list[dict]], object]) -> Result:
+    """`read(items, collections)`'s answer, or why not: 400 for a search it can't read, 404 for what isn't
+    there, 503 when the registry can't be read. With a token it is the caller's own view, never kept by a
+    shared cache (stac_route adds the CORS headers to every answer)."""
+    headers = {**JSON, "Vary": "Authorization"}
+    try:
+        items, found = api.manager.stac_catalog(api.base_url)
+        answer = read(items, found)
+    except catalog.BadSearch as err:
+        return headers, HTTPStatus.BAD_REQUEST, {"code": "InvalidParameterValue", "description": str(err)}
+    except (NoData, catalog.NotFound) as err:
+        return headers, HTTPStatus.NOT_FOUND, {"code": "NotFound", "description": str(err)}
+    except RegistryError as err:
+        LOGGER.warning("stac: the registry can't be read: %s", err)
+        return headers, HTTPStatus.SERVICE_UNAVAILABLE, {"code": "ServiceUnavailable",
+                                                         "description": "the registry can't be read right now"}
+    if caller_identity()[0] is not None:
+        headers["Cache-Control"] = "private, no-store"
+    return headers, HTTPStatus.OK, answer
+
+
+def geojson(result: Result) -> Result:
+    headers, status, answer = result
+    return ({**headers, "Content-Type": catalog.GEOJSON} if status == HTTPStatus.OK else headers), status, answer
+
+
+def stac_landing(api: API, api_request: APIRequest) -> Result:
+    """GET /stac: the catalog, its conformance and a child per Collection."""
+    return stac_answer(api, lambda items, found: catalog.landing(found, api.base_url))
+
+
+def stac_conformance(api: API, api_request: APIRequest) -> Result:
+    return stac_answer(api, lambda items, found: {"conformsTo": catalog.CONFORMANCE})
+
+
+def stac_collections(api: API, api_request: APIRequest) -> Result:
+    """GET /stac/collections: one per datatype with Items the caller may see."""
+    root = f"{api.base_url}/stac"
+    return stac_answer(api, lambda items, found: {
+        "collections": found,
+        "links": [{"rel": "self", "type": catalog.JSON, "href": f"{root}/collections"},
+                  {"rel": "root", "type": catalog.JSON, "href": root}]})
+
+
+def stac_collection(api: API, api_request: APIRequest, collection_id: str) -> Result:
+    return stac_answer(api, lambda items, found: catalog.one(
+        [c for c in found if c["id"] == collection_id], f"collection {collection_id}"))
+
+
+def stac_items(api: API, api_request: APIRequest, collection_id: str) -> Result:
+    """GET /stac/collections/{id}/items[?bbox&intersects&datetime&limit&token]: its Items, a page at a time."""
+    params = {k: v for k, v in api_request.params.items() if k != "f"}
+    url = f"{api.base_url}/stac/collections/{collection_id}/items"
+
+    def read(items, found):
+        if not any(c["id"] == collection_id for c in found):
+            raise catalog.NotFound(f"no collection {collection_id}")
+        if refused := {"collections", "ids"} & set(params):
+            raise catalog.BadSearch(f"{', '.join(sorted(refused))}: search across collections at /stac/search")
+        return catalog.page(items, catalog.in_collection(catalog.search_from(params), collection_id), url, "GET",
+                            params)
+    return geojson(stac_answer(api, read))
+
+
+def stac_item(api: API, api_request: APIRequest, collection_id: str, item_id: str) -> Result:
+    return geojson(stac_answer(api, lambda items, found: catalog.one(
+        [i for i in items if i["collection"] == collection_id and i["id"] == item_id],
+        f"item {item_id} in {collection_id}")))
+
+
+def stac_search(api: API, api_request: APIRequest) -> Result:
+    """GET or POST /stac/search: Items across Collections by bbox or intersects, datetime, collections, ids."""
+    url = f"{api.base_url}/stac/search"
+    if api_request._data:                           # POST: a JSON body (the endpoint reads POST bodies only)
+        try:
+            body = json.loads(api_request._data)
+        except (ValueError, RecursionError):        # not JSON, or nested past the parser's depth
+            body = None
+        if not isinstance(body, dict):
+            return (dict(JSON), HTTPStatus.BAD_REQUEST,
+                    {"code": "InvalidParameterValue", "description": "the body is a JSON object"})
+        method, params = "POST", body
+    else:
+        method, params = "GET", {k: v for k, v in api_request.params.items() if k != "f"}
+    return geojson(stac_answer(
+        api, lambda items, found: catalog.page(items, catalog.search_from(params), url, method, params)))
+
+
+def stac_route(handle, methods: list[str]):
+    """`handle` for a /stac path, readable from any origin: OPTIONS (a browser's preflight, which any request
+    with a token gets) is answered here, and every answer, 401s, 413s and errors too, carries the CORS
+    headers."""
+    preflight = {**CORS, "Access-Control-Allow-Methods": ", ".join([*methods, "OPTIONS"]),
+                 "Access-Control-Allow-Headers": "Authorization, Content-Type", "Access-Control-Max-Age": "600"}
+
+    async def wrapped(request: Request) -> Response:
+        if request.method == "OPTIONS":
+            return Response(status_code=204, headers=preflight)
+        try:
+            response = await handle(request)
+        except Exception:                          # a 500 a browser can read, not an opaque CORS failure
+            LOGGER.exception("stac route")
+            response = JSONResponse({"code": "InternalError", "description": "internal error"}, status_code=500)
+        response.headers.update(CORS)
+        return response
+    return wrapped
+
+
 def no_store(handle):
     """`handle` with Cache-Control: no-store on every answer (401s, format errors, server errors too), and
     GET only: HEAD would issue keys only to drop them, and other methods get this 405 rather than Starlette's."""
@@ -392,6 +505,12 @@ def create_app(config: dict, openapi: dict, bearer: BearerAuth | None) -> Starle
     def route(path: str, functions: dict[str, ApiFunction], open_reads: bool = False, keeps: bool = False) -> Route:
         return Route(prefix + path or "/", endpoint(api, bearer, functions, open_reads, keeps),
                      methods=list(functions))
+
+    def stac(path: str, functions: dict[str, ApiFunction]) -> Route:
+        """A /stac route: open reads (public data; a token adds the caller's own), CORS for any origin."""
+        methods = list(functions)
+        return Route(f"{prefix}/stac{path}", stac_route(endpoint(api, bearer, functions, True), methods),
+                     methods=[*methods, "OPTIONS"])
 
     app = Starlette(routes=[
         route("", {"GET": core_api.landing_page}, open_reads=True),
@@ -419,6 +538,14 @@ def create_app(config: dict, openapi: dict, bearer: BearerAuth | None) -> Starle
         Route(prefix + "/data/{ns}/{name}/{version}/credentials",
               no_store(endpoint(api, bearer, {"GET": data_credentials}, False)),
               methods=["GET", "POST", "PUT", "PATCH", "DELETE"]),      # all answered (and no-store) by no_store
+        # The STAC catalog (catalog.py): public data for anyone, a caller's own with their token
+        stac("", {"GET": stac_landing}),
+        stac("/conformance", {"GET": stac_conformance}),
+        stac("/collections", {"GET": stac_collections}),
+        stac("/collections/{collection_id}", {"GET": stac_collection}),
+        stac("/collections/{collection_id}/items", {"GET": stac_items}),
+        stac("/collections/{collection_id}/items/{item_id}", {"GET": stac_item}),
+        stac("/search", {"GET": stac_search, "POST": stac_search}),
         route("/data/uploads", {"POST": upload_start}),
         route("/data/uploads/{upload_id}/publish", {"POST": upload_publish}),
     ])

@@ -46,6 +46,7 @@ import mimetypes
 import os
 import re
 import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -67,7 +68,7 @@ from hydrowf_core.adapters.argo_runtime import ArgoRuntime, RunStatus
 from hydrowf_core.models import Pipeline
 from hydrowf_core.models.lego import (DataLego, DataSource, DatatypeLego, Lego, LegoId, Port, SemVer, StacStorage,
                                       ogc_id)
-from hydrowf_ogc import caller, stac
+from hydrowf_ogc import caller, catalog, stac
 from hydrowf_ogc.credentials import Vendor, policy_fits, vendor_from
 from hydrowf_ogc.deletes import Eraser, Undeletable, erased, overlaps
 from hydrowf_ogc.downloads import Presigner, TooLarge, clean_key, presigner_from, split_s3_url
@@ -232,6 +233,7 @@ COMPRESSED = {"gzip": "application/gzip", "bzip2": "application/x-bzip2", "xz": 
 
 
 KEEP_DAYS = 30
+BUCKET_BACKOFF = 30                        # seconds the catalog leaves the bucket alone after it failed
 REGISTRY_TTL = 60                          # seconds a registry snapshot is served before a refresh
 
 
@@ -340,6 +342,10 @@ class ArgoManager(BaseManager):
         self.publisher: Publisher | None = manager_def.get("publisher") or publisher_from(
             argo.get("publish"), self.registry.url if self.registry else None)
         self.shapes = Shapes()                     # data.py: each data lego's file-or-folder answer, once
+        self.contents = catalog.ContentsCache()    # catalog.py: what each hosted version holds, kept
+        self._bucket_down_until = 0.0              # catalog.py: no bucket reads until then (it just failed)
+        self._lego_down_until: dict[tuple[str, str, str], float] = {}   # one lego's keys: none until then
+        self._left_out: set[tuple[str, str]] = set()   # legos whose Item can't be built, logged once
         self.uploads: Uploads | None = manager_def.get("uploads") or uploads_from(
             argo.get("uploads"), self.bucket, self.publisher,
             self.presigner.endpoint if self.presigner else None)
@@ -825,6 +831,91 @@ class ArgoManager(BaseManager):
         endpoint = self.vendor.endpoint or (self.presigner.endpoint if self.presigner else None)
         return {**issued, "endpoint": endpoint, "region": self.vendor.region, "bucket": self.bucket,
                 "prefixes": [key]}
+
+    # ---- the STAC catalog (catalog.py): Items of the data legos the caller may use
+
+    def stac_catalog(self, base: str) -> tuple[list[dict], list[dict]]:
+        """(every Item the caller may see, in paging order; their Collections). One lego whose Item can't be
+        built (a time UTC can't say) is logged and left out, never the catalog. NoData without a registry;
+        RegistryError when it can't be read."""
+        legos = self._legos()
+        datatypes = [lego for lego in legos if isinstance(lego, DatatypeLego)]
+        by_key = {(d.id, d.version): d for d in datatypes}
+        items = []
+        for lego in legos:
+            if not isinstance(lego, DataLego) or lego.tables is not None:
+                continue
+            try:
+                found = catalog.item(lego, self._contents(lego, by_key.get(lego.type.key())), base, self.bucket)
+            except (ValueError, OverflowError) as err:
+                if (lego.id, lego.version) not in self._left_out:     # once, not on every request
+                    self._left_out.add((lego.id, lego.version))
+                    LOGGER.warning("catalog: %s@%s is left out: %s", lego.id, lego.version, err)
+                continue
+            if found is not None:
+                items.append(found)
+        items = catalog.ordered(items)
+        return items, catalog.collections(items, datatypes, base)
+
+    def _contents(self, lego: DataLego, datatype: DatatypeLego | None) -> catalog.Contents:
+        """What a hosted lego holds (catalog.Contents): its manifest (the datatype's item_from) or files, from
+        the bucket once per version (a version never changes). Only answers the bucket confirmed are kept; when
+        it can't be read, NOTHING (the Item then says what its extent says), and the bucket is left alone for
+        BUCKET_BACKOFF seconds, so an outage doesn't make every request wait on every lego."""
+        if lego.location is None or self.presigner is None:
+            return catalog.NOTHING
+        key = (lego.id, lego.version, lego.location)
+        if (known := self.contents.get(key)) is not None:
+            return known
+        now = time.monotonic()
+        if now < self._bucket_down_until or now < self._lego_down_until.get(key, 0):
+            return catalog.NOTHING
+        try:
+            folder = self._files().folder(lego)
+            if folder is None:
+                if self.shapes.get((lego.id, lego.version)) is None:   # neither object nor folder yet: landing
+                    self._back_off(key)
+                    return catalog.NOTHING
+                found = catalog.Contents(single=lego.location.rsplit("/", 1)[-1])
+            else:
+                found = self._folder_contents(lego, folder, datatype)
+        except (BucketUnavailable, *S3_ERRORS) as err:
+            cause = err.__cause__ if isinstance(err, BucketUnavailable) else err
+            status = cause.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0) \
+                if isinstance(cause, ClientError) else 0
+            if isinstance(cause, ClientError) and status < 500:     # this lego's keys: only it waits
+                LOGGER.info("catalog: %s@%s can't be read: %s", lego.id, lego.version, err)
+                self._back_off(key)
+            else:                                                 # the bucket: every lego waits
+                LOGGER.warning("catalog: the bucket can't be read (no bucket reads for %d s): %s",
+                               BUCKET_BACKOFF, err)
+                self._bucket_down_until = now + BUCKET_BACKOFF
+            return catalog.NOTHING
+        self.contents.put(key, found)
+        return found
+
+    def _back_off(self, key: tuple[str, str, str]) -> None:
+        """Leave one lego's keys alone for BUCKET_BACKOFF seconds (bounded: the oldest are forgotten)."""
+        self._lego_down_until[key] = time.monotonic() + BUCKET_BACKOFF
+        while len(self._lego_down_until) > catalog.MAX_CONTENTS:
+            self._lego_down_until.pop(next(iter(self._lego_down_until)))
+
+    def _folder_contents(self, lego: DataLego, folder: str, datatype: DatatypeLego | None) -> catalog.Contents:
+        item_from = datatype.storage.item_from if datatype and isinstance(datatype.storage, StacStorage) else None
+        try:
+            item_from = stac.relative_key(item_from) if item_from else None
+        except ValueError:
+            item_from = None
+        if item_from is not None:
+            try:
+                manifest = stac.read_manifest(self.presigner.lister, self.bucket, folder + item_from)
+            except stac.NotAManifest as err:
+                LOGGER.info("catalog: %s@%s: %s", lego.id, lego.version, err)
+                manifest = None
+            if manifest is not None:
+                return catalog.from_manifest(manifest, item_from, folder)
+        listed, truncated = self.presigner.list(f"s3://{self.bucket}/{folder}", limit=catalog.MAX_ITEM_FILES)
+        return catalog.Contents(files=tuple(path for path, _ in listed), truncated=truncated, folder=folder)
 
     # ---- uploads (uploads.py): the caller's own space, nothing from Argo
 

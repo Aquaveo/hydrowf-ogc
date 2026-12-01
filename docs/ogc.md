@@ -124,6 +124,7 @@ describes and runs their private pipelines too; nobody else does.
 | `/ogc/jobs/{id}/outputs/{step}/{output}` | DELETE | a bearer token; the owner's kept output, never published |
 | `/ogc/data/{ns}/{name}/{version}` | DELETE | a bearer token; whoever the registry lets withdraw it |
 | `/ogc/data/usage` | GET | a bearer token; the caller's own storage |
+| `/ogc/stac`, `/ogc/stac/conformance`, `/ogc/stac/collections[/{id}[/items[/{item}]]]`, `/ogc/stac/search` | GET (search: POST too) | anyone: public data; with a token, the caller's own too |
 
 Any other method is 405. A request is authenticated before anything else is read. Only a POST's
 body is read at all, counted as it streams in: past 1 MiB it is 413, whatever `Content-Length` says
@@ -339,6 +340,44 @@ it (a kept directory output); the bucket is asked once per id@version. A tool's 
 they are and linked escaped; a path with an empty, `.` or `..` part is `404`. External data (`url`) and Iceberg
 tables have no files or keys here (`404`). Without a registry (`registry` unset), there are no data legos
 (`404`); an unreachable registry, or bucket for files and keys, is `503`.
+
+## The STAC catalog
+
+A STAC API (core, collections, OGC API Features, item search) under `/ogc/stac`
+([catalog.py](../src/hydrowf_ogc/catalog.py), hydrowf-core design `user-data.md` 7.2), built from the registry
+snapshot /ogc already reads: public data for anyone, and with a token the caller's own. Point
+[STAC Browser](https://github.com/radiantearth/stac-browser) at it: every `/ogc/stac` answer, 401s and errors
+included, carries `Access-Control-Allow-Origin: *`, and every `/ogc/stac` route answers `OPTIONS` (the preflight a
+browser sends before any request with a token). No cookies are involved, so no credentials are allowed: a page can
+only send a token it already holds. An answer read with a token is `Cache-Control: private, no-store`.
+
+| STAC | hydrowf |
+|---|---|
+| Catalog `/ogc/stac` | the platform: its conformance, a `child` per Collection, search links |
+| Collection `<ns>:<name>` | a datatype with Items; its extent is theirs (union of bboxes, earliest start to latest end) |
+| Item `<ns>:<name>@<version>` | a data lego with a time: its manifest's period, else its `extent`'s |
+| Assets | a hosted lego's manifest outputs (else its first 100 files, `hydrowf:files_truncated` past them; a one-object lego that file), linked through `/ogc/data/{id}/{version}/files/{path}`, a Zarr store by its `s3://` address, the manifest as `metadata`; external data its URL as given, never fetched (`hydrowf:storage: s3` for an `s3://` one) |
+
+Item properties: `title`, `description`, `start_datetime`/`end_datetime` (and `datetime` when they are one
+instant), `hydrowf:owner`, `hydrowf:type` (the datatype id@version), `hydrowf:hosted`, `hydrowf:produced_by` for a
+kept output. Data without a time (private data may have none; public data published before hydrowf-registry asked
+for one) and Iceberg tables are not Items; they stay in `/ogc/data`.
+
+Search (`GET` with query parameters, or `POST` with a JSON body): `bbox` (`west,south,east,north` WGS84, or 3D
+with the heights ignored; west > east crosses the antimeridian; Items without one don't match) or `intersects` (a
+GeoJSON geometry, matched by the box around it: approximate for shapes that aren't boxes), `datetime` (an instant,
+`start/end`, `../end` or `start/..`; RFC 3339 with a zone), `collections`, `ids`, `limit` (10 by default; above
+1000 it is 1000), `token` (from a `next` link: a GET's repeats the query, a POST's carries the body to send again).
+Each page has a `self` link. Anything else is `400`; `/collections/{id}/items` takes the same but `collections`
+and `ids`. It runs in memory over the caller's Items. A lego whose Item can't be built (a time UTC can't say) is
+logged and left out, never the catalog.
+
+What a hosted lego holds is asked of the bucket once per version and kept (4096 versions, least recently used
+dropped): from its manifest (the datatype's `item_from`) its period, place and outputs, else its files; never the
+whole manifest. A bucket that can't be read (unreachable, or a 5xx) serves Items from their `extent`, without
+assets, and the bucket is left alone for 30 seconds; a refusal of one lego's keys (a 4xx), or a location not
+there yet, leaves only that lego alone for 30 seconds. Without `downloads`, hosted Items have no assets. The landing page's `service-doc` is
+this section.
 
 ## Uploads
 
@@ -585,7 +624,13 @@ Verified earlier through the Tethys portal, with the same manager code:
   logged with its prefix for an operator (a sweep against the registry is a follow-up).
 - **Uploads: no expiry yet.** An upload counts against the quota, and one never published stays until the uploads expiry rule comes (with `AbortIncompleteMultipartUpload` for parts left behind). Publishing
   copies at most 10 000 objects; a bigger Zarr store is a follow-up.
-- **An upload's STAC Item** from its `manifest.json` comes with the catalog (phase 4).
+- **The catalog searches in memory** over every Item the caller may see, built per request from the snapshot.
+  What a hosted version holds is kept for up to 4096 versions; past that, every request reads them all from the
+  bucket again (each request walks every version in the same order, which no cache of fewer survives): a cliff,
+  not a slope, and a STAC database (pgstac) is the way on. No `sortby`, `fields`
+  or `filter` (CQL2) yet, and `intersects` matches by bounding box.
+- **A period UTC can't say** (e.g. year 1 at +01:00) is accepted by the registry; such a lego is left out of the
+  catalog. Refusing it at publish is a hydrowf-registry follow-up.
 - **Publishing sends no memo key yet.** `produced_by` names the job step only; the key memoization will
   match on (the step's tool and inputs, `user-data.md` 8) comes with memoization.
 - **Groups and admins.** A caller sees only their own jobs; sharing with a Keycloak group, or an
