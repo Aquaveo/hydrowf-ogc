@@ -250,8 +250,8 @@ def upload_start(api: API, api_request: APIRequest) -> Result:
         return dict(NO_STORE), HTTPStatus.CREATED, api.manager.start_upload()
     except NoUploads as err:
         return dict(NO_STORE), HTTPStatus.NOT_FOUND, {"error": str(err)}
-    except Unpublishable as err:                       # an owner the writer can't write for
-        return dict(NO_STORE), err.status, {"error": str(err.message)}
+    except Unpublishable as err:                       # an owner the writer can't write for, or over quota
+        return dict(NO_STORE), err.status, err.message if isinstance(err.message, dict) else {"error": err.message}
     except IssuerUnavailable as err:                   # STS unreachable or refusing
         LOGGER.warning("upload keys: %s", err)
         return dict(NO_STORE), HTTPStatus.SERVICE_UNAVAILABLE, {"error": "upload keys can't be issued right now"}
@@ -293,6 +293,13 @@ def data_answer(read: Callable[[], object]) -> Result:
     except BucketUnavailable as err:
         LOGGER.warning("data: the bucket can't be read: %s", err)
         return dict(JSON), HTTPStatus.SERVICE_UNAVAILABLE, {"error": "the data can't be read right now"}
+
+
+def data_usage(api: API, api_request: APIRequest) -> Result:
+    """GET /data/usage: the caller's storage by part (runs, data, uploads, other), the total and their quota,
+    in bytes (quota.py)."""
+    headers, status, answer = data_answer(api.manager.get_usage)
+    return {**headers, "Cache-Control": "private, no-store"}, status, answer     # the caller's own, changing
 
 
 def data_types(api: API, api_request: APIRequest) -> Result:
@@ -405,6 +412,7 @@ def create_app(config: dict, openapi: dict, bearer: BearerAuth | None) -> Starle
         # Data legos: public ones open to anyone, a caller's own with their token (data.py)
         route("/datatypes", {"GET": data_types}, open_reads=True),
         route("/data", {"GET": data_list}, open_reads=True),
+        route("/data/usage", {"GET": data_usage}),                             # the caller's own: a token
         route("/data/{ns}/{name}/{version}", {"GET": data_get}, open_reads=True),
         route("/data/{ns}/{name}/{version}", {"DELETE": data_delete}),         # the caller's own: a token
         route("/data/{ns}/{name}/{version}/files/{path:path}", {"GET": data_file}, open_reads=True),

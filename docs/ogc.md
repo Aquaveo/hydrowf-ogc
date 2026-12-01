@@ -123,6 +123,7 @@ describes and runs their private pipelines too; nobody else does.
 | `/ogc/jobs/{id}` | DELETE | a bearer token; the owner's job only |
 | `/ogc/jobs/{id}/outputs/{step}/{output}` | DELETE | a bearer token; the owner's kept output, never published |
 | `/ogc/data/{ns}/{name}/{version}` | DELETE | a bearer token; whoever the registry lets withdraw it |
+| `/ogc/data/usage` | GET | a bearer token; the caller's own storage |
 
 Any other method is 405. A request is authenticated before anything else is read. Only a POST's
 body is read at all, counted as it streams in: past 1 MiB it is 413, whatever `Content-Length` says
@@ -390,6 +391,28 @@ with 36 `?`, `/data/` must begin at the key's 42nd character, out of every `runs
 `/` and job ids are UUIDs), so uploads need a token whose `sub` is a UUID, as Keycloak's user ids are: any other
 is `403` at both routes.
 
+## Storage quota
+
+Each user's storage is everything under `users/<sub>/`: job outputs (`runs/`), published uploads (`data/`) and
+uploads in progress (`uploads/`), listed with the reader keys (`downloads`) and summed, kept per user for a minute
+([quota.py](../src/hydrowf_ogc/quota.py), hydrowf-core design `user-data.md` 6.3). `platform/` has no quota.
+
+```yaml
+quota: {gb: 50}        # under server.manager.connection; needs `downloads` (startup fails without it)
+```
+
+- `GET /ogc/data/usage` (a bearer token): `{runs, data, uploads, other, total, quota}` in bytes (`quota` is
+  `null` without the section; `404` without `downloads`, `503` when the bucket can't be listed).
+- At the quota, new upload keys and executions are `413` with the usage (`"you're using 50.2 of 50 GB (runs
+  41.0 GB, data 9.2 GB, uploads 0.0 GB)"`); publishing an upload is `413` only past it (the upload is counted
+  already: publishing moves it to `data/`), and never for `{"for": "platform"}`. Publishing a kept output adds
+  no bytes and isn't refused.
+- A bucket that can't be listed refuses them (`503`): never a run past the quota.
+- Deleting data, dismissing a job and publishing an upload forget the caller's kept usage, so the next check
+  lists again (a dismissed job's outputs count until Argo's artifact GC removes them); publishing an upload checks
+  a fresh listing, since the upload was written after any kept one. `Cache-Control: private, no-store` on the
+  usage answer.
+
 ## Deleting data
 
 What hydrowf-ogc decides here is never read from the registry snapshot (up to `ttl` old, and kept while the
@@ -524,9 +547,11 @@ Verified earlier through the Tethys portal, with the same manager code:
 
 ## Known gaps
 
-- **No storage quota yet.** Space is bounded only by `retention.days` (30 by default). A per-user
-  quota (50 GB: evict the caller's oldest finished jobs, never running ones or one this run reads,
-  then refuse) is planned.
+- **The quota refuses; it doesn't evict.** Over it, a user deletes data or jobs themselves; evicting their oldest
+  finished jobs (never running ones, or one a run reads) is a follow-up. Upload keys don't bound an upload's size,
+  so one upload can pass the quota; it is counted once written, and publishing it is then refused until the
+  uploads expiry rule removes it. Usage is a listing of the user's whole space: a minute old at most, and one
+  request per 1000 objects when it is read again.
 - **A dismissed job's kept outputs can't be deleted by route.** Unpublished, they are reached through the job,
   which is gone; they stay until an operator removes them (or quota sweeps come).
 - **A withdrawn data version is still listed** (`/data`, and accepted as an input whose staging then fails, its
@@ -537,8 +562,7 @@ Verified earlier through the Tethys portal, with the same manager code:
   names nothing.
 - **A copy kept after an unknown registry answer** stays in `data/` if the registry stored nothing; it is
   logged with its prefix for an operator (a sweep against the registry is a follow-up).
-- **Uploads: no quota or expiry yet.** An upload is not counted against a quota (phase 3d), and one never published
-  stays until the uploads expiry rule comes (with `AbortIncompleteMultipartUpload` for parts left behind). Publishing
+- **Uploads: no expiry yet.** An upload counts against the quota, and one never published stays until the uploads expiry rule comes (with `AbortIncompleteMultipartUpload` for parts left behind). Publishing
   copies at most 10 000 objects; a bigger Zarr store is a follow-up.
 - **An upload's STAC Item** from its `manifest.json` comes with the catalog (phase 4).
 - **Publishing sends no memo key yet.** `produced_by` names the job step only; the key memoization will

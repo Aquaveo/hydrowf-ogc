@@ -1,0 +1,103 @@
+"""A user's storage and its quota (hydrowf-core design user-data.md 6.3).
+
+Usage is the size of everything under users/<sub>/ (job outputs under runs/, published uploads under data/,
+uploads in progress under uploads/), one listing with the reader summed per part and kept per user for `ttl`
+seconds. platform/ has no quota.
+
+pygeoapi config, under server.manager.connection (needs `downloads`: its lister reads the sizes):
+
+    quota: {gb: 50}
+
+Over it, new upload keys and executions are refused (413, with the usage); so is publishing an upload while
+past it (the upload is already counted: publishing moves it to data/, it adds nothing), checked on a fresh
+listing since the upload was written after any kept one. Publishing a kept output adds no bytes and isn't
+refused. Deleting data (deletes.py), dismissing a job and publishing an upload forget the caller's kept usage,
+so the next check sees what changed (a dismissed job's outputs once Argo's artifact GC has run).
+"""
+from __future__ import annotations
+
+import math
+import threading
+import time
+from collections import OrderedDict
+from collections.abc import Callable
+
+from hydrowf_ogc.data import S3_ERRORS, BucketUnavailable
+
+GB = 10 ** 9
+PARTS = ("runs", "data", "uploads")       # users/<sub>/<part>/; anything else is "other"
+TTL = 60                                   # seconds a user's usage is kept
+MAX_USERS = 4096                           # users whose usage is kept
+
+
+class OverQuota(Exception):
+    """The caller is at or over their quota: a 413, with their usage."""
+
+    def __init__(self, usage: dict):
+        super().__init__(f"you're using {usage['total'] / GB:.1f} of {usage['quota'] / GB:g} GB")
+        self.usage = usage
+
+
+def quota_bytes(section: object) -> int | None:
+    """The config's quota.gb in bytes; None without a section. ValueError when it isn't {gb: <a number > 0>}."""
+    if section is None:
+        return None
+    gb = section.get("gb") if isinstance(section, dict) and set(section) == {"gb"} else None
+    if isinstance(gb, bool) or not isinstance(gb, (int, float)) or not math.isfinite(gb) or gb <= 0:
+        raise ValueError(f"quota: {section!r} is not {{gb: <a number of GB above 0>}}")
+    if int(gb * GB) < 1:
+        raise ValueError(f"quota: {section!r} is less than a byte")
+    return int(gb * GB)
+
+
+class Usage:
+    """Each user's bytes under users/<sub>/, by part, listed by `lister` (an S3 client) and kept `ttl` s."""
+
+    def __init__(self, lister, bucket: str, quota: int | None, ttl: float = TTL,
+                 clock: Callable[[], float] = time.monotonic):
+        self.lister, self.bucket, self.quota, self.ttl, self._clock = lister, bucket, quota, ttl, clock
+        self._known: OrderedDict[str, tuple[float, dict]] = OrderedDict()
+        self._forgets = 0              # forget() calls, anyone's: a listing that one overtook is never kept
+        self._lock = threading.Lock()
+
+    def of(self, owner: str) -> dict:
+        """{runs, data, uploads, other, total, quota} in bytes (quota None without one). BucketUnavailable when
+        the bucket can't be listed: never a guess."""
+        with self._lock:
+            known, forgets = self._known.get(owner), self._forgets
+        if known is not None and self._clock() < known[0]:
+            return dict(known[1])
+        usage = self._list(owner)
+        with self._lock:
+            if self._forgets == forgets:           # nothing deleted or published while it was listed
+                self._known[owner] = (self._clock() + self.ttl, usage)
+                self._known.move_to_end(owner)
+                while len(self._known) > MAX_USERS:
+                    self._known.popitem(last=False)
+        return dict(usage)
+
+    def _list(self, owner: str) -> dict:
+        prefix = f"users/{owner}/"
+        sizes = dict.fromkeys(PARTS + ("other",), 0)
+        try:
+            for page in self.lister.get_paginator("list_objects_v2").paginate(Bucket=self.bucket, Prefix=prefix):
+                for item in page.get("Contents", []):
+                    part = item["Key"][len(prefix):].split("/", 1)[0]
+                    sizes[part if part in PARTS else "other"] += item.get("Size", 0)
+        except S3_ERRORS as err:
+            raise BucketUnavailable(str(err)) from err
+        return {**sizes, "total": sum(sizes.values()), "quota": self.quota}
+
+    def room(self, owner: str, over: bool = False) -> None:
+        """OverQuota when `owner` is at their quota (`over`: only when past it). Nothing without a quota."""
+        if self.quota is None:
+            return
+        usage = self.of(owner)
+        if usage["total"] > self.quota or (not over and usage["total"] >= self.quota):
+            raise OverQuota(usage)
+
+    def forget(self, owner: str) -> None:
+        """Drop `owner`'s kept usage: their next check lists again."""
+        with self._lock:
+            self._known.pop(owner, None)
+            self._forgets += 1
