@@ -48,6 +48,7 @@ from hydrowf_ogc.credentials import Vendor, keys_from, upload_policy, vendor_of
 from hydrowf_ogc.downloads import S3_TIMEOUTS, clean_key
 from hydrowf_ogc.publish import Publisher, Unpublishable, stored
 from hydrowf_ogc.registry import LEGO
+from hydrowf_ogc.stac import NO_PERIOD, NotAManifest, needs_period, read_manifest, with_period
 
 LOGGER = logging.getLogger(__name__)
 UPLOAD_ID = re.compile(r"[0-9a-f]{32}")
@@ -90,7 +91,8 @@ class Uploads:
         return {"upload_id": upload_id, "bucket": self.bucket, "prefix": prefix, "endpoint": self.endpoint,
                 "region": self.vendor.region, **issued}
 
-    def publish(self, owner: str, groups: frozenset[str], token: str | None, upload_id: str, request: object) -> dict:
+    def publish(self, owner: str, groups: frozenset[str], token: str | None, upload_id: str, request: object,
+                item_from: str | None = None) -> dict:
         """`owner`'s upload `upload_id` published as the data lego `request` names (UPLOAD_FIELDS): the
         registry's stored lego, or Unpublishable (404 no such upload of theirs, or empty; 400 a bad
         request; 403 platform data from outside tool-authors; 422 a lego core refuses; 503 the bucket or
@@ -98,7 +100,12 @@ class Uploads:
 
         The copy is removed only when the registry certainly stored nothing (a 4xx). After a 502 or 503, or
         an error nobody expected, the registry may have stored the lego with its answer lost: removing the
-        copy would leave an immutable id@version naming nothing, so the copy is kept and its keys logged."""
+        copy would leave an immutable id@version naming nothing, so the copy is kept and its keys logged.
+
+        Public data says when it is (hydrowf-registry's catalog_problem): without a period in the request,
+        `item_from` (the datatype's manifest name, a checked relative key) is read from the copy, when the lego
+        is the whole upload, and its period becomes the lego's extent; 422 when there is none, the copy deleted
+        before the registry is asked."""
         self.check_owner(owner)
         if not UPLOAD_ID.fullmatch(upload_id):
             raise Unpublishable(404, f"no upload {upload_id}")
@@ -110,8 +117,17 @@ class Uploads:
             raise Unpublishable(404, f"no upload {upload_id}, or nothing was written to it")
         if file is not None and file not in names:
             raise Unpublishable(400, f"file {file!r} isn't in upload {upload_id}")
+        manifest = item_from if file is None and item_from in names else None
+        if needs_period(lego) and manifest is None:    # nothing could say when: refused before any copy
+            raise Unpublishable(422, NO_PERIOD)
         dest = lego["location"].removesuffix(file or "")
         copied = self._copy(source, dest, names, what)
+        if needs_period(lego):                     # read from the copy: no upload key reaches it
+            try:
+                lego = self._with_period(lego, dest, manifest, what)
+            except BaseException:                  # the registry isn't asked yet: the copy is nobody's
+                self._delete(copied, f"{what} (no period: removing the copy)")
+                raise
         try:
             answer = stored(self.publisher, lego, token, what)
         except Unpublishable as err:
@@ -127,6 +143,23 @@ class Uploads:
             raise
         self._delete([source + name for name in names], f"{what} (published: removing the upload)")
         return answer
+
+    def _with_period(self, lego: dict, dest: str, item_from: str | None, what: str) -> dict:
+        """`lego` with the period of the published copy's manifest (`item_from`, None for none): 422 when there
+        is none, 503 when the bucket can't be read."""
+        manifest = None
+        if item_from is not None:
+            try:
+                manifest = read_manifest(self.s3, self.bucket, dest + item_from)
+            except NotAManifest as err:
+                raise Unpublishable(422, str(err)) from err
+            except S3_ERRORS as err:
+                LOGGER.warning("%s: reading its manifest: %s", what, err)
+                raise Unpublishable(503, "the bucket can't be read right now") from err
+        try:
+            return with_period(lego, manifest)
+        except ValueError as err:
+            raise Unpublishable(422, str(err)) from err
 
     def _lego_for(self, owner: str, groups: frozenset[str], request: object) -> tuple[dict, str | None]:
         """The data lego a publish request names, with the location this service sets, checked by hydrowf-core,

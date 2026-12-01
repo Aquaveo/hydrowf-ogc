@@ -571,7 +571,46 @@ class ArgoManager(BaseManager):
         except ValidationError as err:
             first = err.errors()[0]
             raise Unpublishable(422, f"{'.'.join(str(p) for p in first['loc']) or 'lego'}: {first['msg']}") from err
+        if stac.needs_period(lego):                # public: its manifest's period, else the request's (none: 422)
+            try:
+                item_from = self._item_from(lego["type"])
+            except RegistryError as err:
+                raise Unpublishable(503, "the registry can't be read right now") from err
+            lego = self._with_manifest_period(lego, key, item_from)
         return stored(self.publisher, lego, caller.identity()[1], f"publishing {ref} of job {job_id}")
+
+    def _item_from(self, type_ref: object) -> str | None:
+        """The manifest name (storage.item_from, a relative key) of the datatype `type_ref` ({id, version}) names,
+        among the legos the caller may use; None when it has none, or isn't found (only `extent` can then say
+        when). RegistryError when the registry can't be read."""
+        if not isinstance(type_ref, dict) or self.registry is None:
+            return None
+        wanted = (type_ref.get("id"), type_ref.get("version"))
+        for lego in self._legos():
+            if isinstance(lego, DatatypeLego) and (lego.id, lego.version) == wanted:
+                item_from = lego.storage.item_from if isinstance(lego.storage, StacStorage) else None
+                try:
+                    return stac.relative_key(item_from) if item_from else None
+                except ValueError:
+                    return None
+        return None
+
+    def _with_manifest_period(self, lego: dict, key: str, item_from: str | None) -> dict:
+        """`lego` with the period of the manifest under output `key` (stac.with_period). 422 when there is none,
+        or it can't be read here (no `downloads`); 503 when the bucket can't be read."""
+        manifest = None
+        if item_from is not None and self.presigner is not None:
+            try:
+                manifest = stac.read_manifest(self.presigner.lister, self.bucket, f"{key.rstrip('/')}/{item_from}")
+            except stac.NotAManifest as err:
+                raise Unpublishable(422, str(err)) from err
+            except S3_ERRORS as err:
+                LOGGER.warning("publishing %s: reading its manifest: %s", key, err)
+                raise Unpublishable(503, "the bucket can't be read right now") from err
+        try:
+            return stac.with_period(lego, manifest)
+        except ValueError as err:
+            raise Unpublishable(422, str(err)) from err
 
     def _stored(self, key: str) -> bool:
         """Whether output `key` is still in the bucket (its object, or keys under it): not deleted with
@@ -796,8 +835,15 @@ class ArgoManager(BaseManager):
         if not (isinstance(request, dict) and request.get("for") == "platform"):   # platform/ has no quota
             self._forget_usage()                   # written since any kept listing: count it now
             self._room(caller.owner(), over=True)  # the upload is counted already: publishing moves it
+        item_from = None
+        if isinstance(request, dict) and stac.needs_period(request):    # public, no period: its manifest's
+            try:
+                item_from = self._item_from(request.get("type"))
+            except RegistryError as err:
+                raise Unpublishable(503, "the registry can't be read right now") from err
         try:
-            return self.uploads.publish(caller.owner(), caller.groups(), caller.identity()[1], upload_id, request)
+            return self.uploads.publish(caller.owner(), caller.groups(), caller.identity()[1], upload_id, request,
+                                        item_from)
         finally:
             self._forget_usage()
 
