@@ -234,12 +234,36 @@ Inputs are checked too, since Argo reads them with the cluster's credentials: a 
 input must be an output of one of the caller's own jobs, or under a `shared_inputs` prefix of the
 manager config (`[hydrofabric/]` here). A key in another bucket, or with characters other than
 `A-Z a-z 0-9 . _ / -`, is `400`; any other key is `403`, and nothing is submitted. An input is one
-output (`<job>/<pod>/<output>`, a `.tgz`, a file or a directory ending in `/`) or something below a
+output (`users/<sub>/runs/<job>/<step>/<output>`, below; `<job>/<pod>/<output>` for jobs from before
+that layout; a `.tgz`, a file or a directory ending in `/`) or something below a
 shared prefix: never a whole job, a whole step or a whole shared prefix, which would stage all of it
 into one pod. An output also has a type: its run records the data lego each pipeline output was written
 as (the `hydrowf/formats` annotation, hydrowf-core), and an output recorded as another data lego than the
 input takes is `400` (e.g. an `ngen-cng` folder where an `ngen-run` is wanted). A file inside an output,
 a shared key and an output of a run from before formats have no recorded type and are not checked.
+
+## Where a job's outputs go, and keeping them
+
+Every output of a job is stored in its owner's space, by step name:
+`users/<sub>/runs/<job id>/<step>/<output>/` (a `.tgz` output as `…/<output>/<output>.tgz`), so one
+user's data is one prefix (hydrowf-core `render(owner=…)`, design `user-data.md`). An input from one of
+the caller's jobs is one such output, under their own `users/<sub>/` with the job's `hydrowf/owner` label
+theirs too; jobs from before this layout keep `<job id>/<pod>/<output>` until they expire.
+
+The execute body may list step outputs to keep past the job, any step's, intermediate ones too:
+
+```json
+{"inputs": {...}, "keep": ["preprocess/ngen_run", "to-cng/cng"]}
+```
+
+`keep` isn't part of OGC API - Processes, and pygeoapi passes the manager only `inputs`, `outputs` and
+`subscriber`, so the service reads it from the body itself and carries it with the caller
+([caller.py](../src/hydrowf_ogc/caller.py)). At most 64 names; one that isn't `<step>/<output>` of a file
+or directory output is `400`, and nothing runs. A kept output is never collected (artifact GC `Never`),
+not even when the job is dismissed or expires; an intermediate output nobody kept goes as soon as the job
+completes; a pipeline output goes with the job, as before. The run records every step output's datatype
+(`hydrowf/step-formats`), so a kept intermediate output is an input of the type it was written as.
+Publishing a kept output as a data lego, and deleting one, come next (design `user-data.md` 4.2, 6.4).
 
 ## Dismissing a job
 
@@ -253,7 +277,8 @@ then it still reads as the caller's job; poll until `GET /ogc/jobs/{id}` is 404 
 A finished job is kept for `connection.retention.days` (30 if unset), then Argo deletes its workflow
 (`ttlStrategy`). Deleting a workflow deletes its outputs and archived logs from the bucket too
 (`artifactGC: OnWorkflowDeletion`, which runs a small Argo pod), so expiry and `DELETE /ogc/jobs/{id}`
-both free the space. The clock starts when a job finishes, so a running job is never expired;
+both free the space; outputs the job kept (above) stay, and intermediate ones it didn't went when it
+completed. The clock starts when a job finishes, so a running job is never expired;
 an *input* it takes from another of the caller's jobs can be, though (see Known gaps).
 Workflows submitted before this have neither setting; remove them, and their `<job id>/` keys,
 by hand.
@@ -347,6 +372,10 @@ Verified earlier through the Tethys portal, with the same manager code:
 - **No storage quota yet.** Space is bounded only by `retention.days` (30 by default). A per-user
   quota (50 GB: evict the caller's oldest finished jobs, never running ones or one this run reads,
   then refuse) is planned.
+- **Kept outputs can't be used without their job yet.** A kept output outlives its job's workflow
+  (dismissed or expired) and still counts toward its owner's space, but it is an input only while the job
+  exists: inputs are checked against the job's owner. Publishing it as a data lego, which makes it an input
+  for good, and deleting it come next (hydrowf-core design `user-data.md` 4.2, 6.4).
 - **Groups and admins.** A caller sees only their own jobs; sharing with a Keycloak group, or an
   admin who sees everyone's, comes with the authorization work.
 - **Group-visible pipelines.** The registry shows a caller their own legos and public ones; a

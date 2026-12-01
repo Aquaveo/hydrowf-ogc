@@ -28,6 +28,7 @@ way to the manager.
 from __future__ import annotations
 
 import copy
+import json
 import logging
 from contextlib import aclosing
 from collections.abc import Callable
@@ -98,6 +99,30 @@ class BodyTooLarge(Exception):
     """A body past MAX_BODY bytes: a 413."""
 
 
+MAX_KEEP = 64                                  # step outputs one run may keep
+
+
+class BadKeep(Exception):
+    """An execute body's `keep` that isn't a list of "<step>/<output>" names: a 400."""
+
+
+def keep_from(body: bytes) -> tuple[str, ...]:
+    """The execute body's `keep`: the step outputs to keep past the run ("<step>/<output>", at most
+    MAX_KEEP). () without one, or for a body that isn't a JSON object (pygeoapi answers that itself).
+    Whether each names a step's output is render's check (a 400 from the manager). json.loads takes the
+    raw bytes, so it reads a body that starts with a UTF-8 byte-order mark, which pygeoapi refuses itself
+    (it decodes first): such a request is a 400 before anything runs, so the two needn't agree on it."""
+    try:
+        data = json.loads(body) if body else {}
+    except ValueError:
+        return ()
+    keep = data.get("keep", []) if isinstance(data, dict) else []
+    if not isinstance(keep, list) or len(keep) > MAX_KEEP or not all(
+            isinstance(name, str) and 0 < len(name) <= 128 for name in keep):
+        raise BadKeep(f"keep is a list of at most {MAX_KEEP} \"<step>/<output>\" names")
+    return tuple(dict.fromkeys(keep))          # in order, each once
+
+
 async def read_body(request: Request) -> bytes:
     """The request's body, counted as it streams in: BodyTooLarge as soon as it passes MAX_BODY.
     Content-Length is not trusted: a chunked body has none, and h11 lets Transfer-Encoding override it."""
@@ -128,10 +153,10 @@ def to_response(headers: dict, status: int, content: str | bytes | dict) -> Resp
 def endpoint(api: API, bearer: BearerAuth | None, functions: dict[str, ApiFunction], open_reads: bool):
     """The Starlette endpoint that runs functions[method] for the caller its token names."""
     def call(function: ApiFunction, api_request: APIRequest, args: tuple, owner: str | None,
-             token: str | None) -> Result:
+             token: str | None, keep: tuple[str, ...] = ()) -> Result:
         if owner is None:
             return function(api, api_request, *args)
-        with acting_as(owner, token):                  # set in the worker thread that runs the call
+        with acting_as(owner, token, keep):            # set in the worker thread that runs the call
             return function(api, api_request, *args)
 
     async def handle(request: Request) -> Response:
@@ -142,16 +167,21 @@ def endpoint(api: API, bearer: BearerAuth | None, functions: dict[str, ApiFuncti
             return unauthorized(err)
         token = bearer_token(authorization) if owner else None    # verified: the registry is read with it
         api_request = APIRequest(request, api.locales)  # not from_starlette: it reads any body, unbounded
+        keep: tuple[str, ...] = ()
         if request.method == "POST":                   # the only route that takes a body (execution)
             try:
                 api_request._data = await read_body(request)  # what from_starlette sets; b"" otherwise
+                keep = keep_from(api_request._data)
             except BodyTooLarge:
                 return JSONResponse({"error": f"the body is over {MAX_BODY} bytes"}, status_code=413)
+            except BadKeep as err:
+                return JSONResponse({"error": str(err)}, status_code=400)
         if not api_request.is_valid():                 # an unsupported ?f= or Accept
             return to_response(*api.get_format_exception(api_request))
         method = "GET" if request.method == "HEAD" else request.method
         args = tuple(request.path_params.values())     # process_id or job_id, in path order
-        return to_response(*await run_in_threadpool(call, functions[method], api_request, args, owner, token))
+        return to_response(*await run_in_threadpool(call, functions[method], api_request, args, owner, token,
+                                                    keep))
 
     return handle
 

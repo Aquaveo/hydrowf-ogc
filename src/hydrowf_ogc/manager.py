@@ -59,10 +59,10 @@ from pygeoapi.process.manager.base import BaseManager
 from pygeoapi.util import DATETIME_FORMAT, JobStatus
 
 from hydrowf_core.adapters.argo import (FILE_TYPES, MAX_KEEP_DAYS, BadInputs, Reader, UnsupportedForArgo,
-                                        latest_data, output_formats, render)
+                                        latest_datatypes, output_formats, render)
 from hydrowf_core.adapters.argo_runtime import ArgoRuntime, RunStatus
 from hydrowf_core.models import Pipeline
-from hydrowf_core.models.lego import DataLego, Lego, Port, StacStorage
+from hydrowf_core.models.lego import DatatypeLego, Lego, Port, StacStorage
 from hydrowf_ogc import caller, stac
 from hydrowf_ogc.credentials import Vendor, policy_fits, vendor_from
 from hydrowf_ogc.downloads import Presigner, TooLarge, clean_key, presigner_from, split_s3_url
@@ -91,6 +91,20 @@ class ForbiddenInput(ProcessorExecuteError):
 MIMETYPE = "application/json"
 
 JOB_NAME = re.compile(r"[a-z0-9](?:[-a-z0-9]{0,251}[a-z0-9])?")   # a workflow name, as job ids are
+
+
+def job_of_key(key: str, owner: str) -> str | None:
+    """The job whose output `key` is, if it is one output of a job of `owner`'s: users/<owner>/runs/<job>/
+    <step>/<output>[/...] (render's layout for an owner), or <job>/<pod>/<output>[/...] for jobs from before
+    it. Never a whole job or step (which would stage every output, and the logs, into one pod), and never
+    another user's space: None for anything else."""
+    parts = key.rstrip("/").split("/")
+    if parts[0] == "users":
+        return parts[3] if owner and len(parts) >= 6 and parts[1] == owner and parts[2] == "runs" else None
+    if parts[0] == "platform":
+        return None
+    return parts[0] if len(parts) >= 3 else None
+
 
 STATUS = {                                    # Argo phase -> OGC job status
     "Pending": JobStatus.accepted,
@@ -299,9 +313,13 @@ class ArgoManager(BaseManager):
             raise ProcessorExecuteError(user_msg=f"{p!r} is not a PipelineProcessor")
         try:
             workflow = render(p.pipeline, p.legos, data_dict, self.entrypoints.get, name=job_id, reader=self.reader,
-                              labels={caller.OWNER_LABEL: caller.owner()}, keep_days=self.keep_days)
-        except (BadInputs, UnsupportedForArgo) as err:
+                              labels={caller.OWNER_LABEL: caller.owner()}, keep_days=self.keep_days,
+                              owner=caller.owner(), keep=caller.keep())     # outputs under users/<owner>/runs/
+        except (BadInputs, UnsupportedForArgo) as err:      # the caller's inputs or keep: a 400
             raise BadExecuteRequest(user_msg=str(err)) from err
+        except ValueError as err:          # render's preconditions (owner, name, keep_days): ours, not theirs
+            LOGGER.exception("rendering %s for job %s", p.pipeline.id, job_id)
+            raise ProcessorExecuteError(user_msg="the job could not be prepared; see the service's log") from err
         for step, keys in json.loads(workflow["metadata"]["annotations"].get("hydrowf/reads", "{}")).items():
             if not policy_fits(self.bucket, keys):
                 raise BadExecuteRequest(user_msg=f"step {step} reads {len(keys)} keys in place: more than one "
@@ -319,8 +337,9 @@ class ArgoManager(BaseManager):
         """Every file, directory or dataset input the caller passed is theirs to read.
 
         Argo reads inputs with the cluster's own credentials, so this is the only thing between a
-        caller and any key in the bucket. A key may be the output of one of the caller's jobs (Argo
-        stores outputs under <job id>/, and job id = workflow name) or under a shared prefix.
+        caller and any key in the bucket. A key may be the output of one of the caller's jobs (render
+        stores them under users/<owner>/runs/<job id>/, jobs from before it under <job id>/; job id =
+        workflow name) or under a shared prefix.
         Port defaults come from the registry, not the caller, and aren't checked.
         """
         me = caller.owner()
@@ -346,16 +365,20 @@ class ArgoManager(BaseManager):
 
     def _type_problem(self, port: Port, key: str, run: RunStatus) -> str | None:
         """Why the output at `key` of the caller's job `run` (_may_read's answer) can't feed `port`: its run
-        recorded it as another data lego (hydrowf/formats). None when it fits, and when nothing is recorded
-        for exactly that key: a run from before formats, or a file inside an output (no recorded type)."""
+        recorded it as another datatype (hydrowf/step-formats for every step output, a kept intermediate
+        one too; hydrowf/formats for pipeline outputs of runs from before it). None when it fits, and when
+        nothing is recorded for exactly that key: a run from before formats, or a file inside an output."""
         try:
-            outputs = self.runtime.outputs(run.name)
+            if run.step_formats:
+                outputs, formats = self.runtime.step_outputs(run.name), run.step_formats
+            else:
+                outputs, formats = self.runtime.outputs(run.name), run.formats
         except NotFound:                           # gone since _may_read: Argo will say so when it stages
             return None
         for name, url in outputs.items():
             if split_s3_url(url)[1].rstrip("/") != key.rstrip("/"):
                 continue
-            written = run.formats.get(name, "").partition("@")[0]
+            written = formats.get(name, "").partition("@")[0]
             if written and written != port.data:
                 return f"{url} is {written} data; this input takes {port.data}"
         return None
@@ -363,15 +386,16 @@ class ArgoManager(BaseManager):
     def _may_read(self, key: str, me: str) -> tuple[bool, RunStatus | None]:
         """Whether `me` may pass `key`, and the job run it belongs to (None for a shared key): something
         below a shared prefix (never the whole prefix), or one output of one of `me`'s jobs:
-        <job>/<pod>/<output>[/...], never a whole job or a whole step, which would stage every output
-        (and the logs) into one pod."""
+        users/<me>/runs/<job>/<step>/<output>[/...] (or, for a job from before that layout,
+        <job>/<pod>/<output>[/...]), never a whole job or a whole step, which would stage every output
+        (and the logs) into one pod. The job's hydrowf/owner label must be `me` too: the key alone is a name."""
         if any(key.startswith(prefix) and len(key.rstrip("/")) >= len(prefix) for prefix in self.shared_inputs):
             return True, None
-        parts = key.rstrip("/").split("/")
-        if len(parts) < 3 or not JOB_NAME.fullmatch(parts[0]):  # never ask Argo about a name it can't have
+        job = job_of_key(key, me)
+        if job is None or not JOB_NAME.fullmatch(job):   # never ask Argo about a name it can't have
             return False, None
         try:
-            run = self.runtime.status(parts[0])
+            run = self.runtime.status(job)
         except NotFound:                           # a deleted job's outputs are nobody's
             return False, None
         return run.labels.get(caller.OWNER_LABEL) == me, run
@@ -457,14 +481,15 @@ class ArgoManager(BaseManager):
 
     def _own_key(self, run: RunStatus, url: str) -> str:
         """The key of one of `run`'s outputs, if it lies where this job's outputs are written: in our bucket,
-        under <job>/<pod>/<output>, a plain key. Argo records output keys from the pods' reports, which a
-        tool or anyone who may edit workflows could forge; read keys must never cover another job's data."""
+        a plain key under users/<its owner>/runs/<job>/<step>/<output> (or <job>/<pod>/<output> for a job
+        from before that layout). Argo records output keys from the pods' reports, which a tool or anyone who
+        may edit workflows could forge; read keys must never cover another job's or user's data."""
         try:
             bucket, key = split_s3_url(url)
         except ValueError as err:
             raise CredentialsUnavailable(f"job {run.name}: an output isn't an s3:// URL") from err
-        if bucket != self.bucket or not clean_key(key) or not key.startswith(f"{run.name}/") \
-                or len(key.rstrip("/").split("/")) < 3:
+        owner = run.labels.get(caller.OWNER_LABEL, "")
+        if bucket != self.bucket or not clean_key(key) or job_of_key(key, owner) != run.name:
             raise CredentialsUnavailable(f"job {run.name}: an output lies outside the job's own keys")
         return key
 
@@ -491,17 +516,17 @@ class ArgoManager(BaseManager):
             return (p.pipeline, p.legos) if isinstance(p, PipelineProcessor) else None
         return None
 
-    def output_data(self, run: RunStatus) -> dict[str, DataLego]:
-        """Pipeline output name -> its data lego, for the outputs whose data has STAC storage with
-        `item_from`. The data lego is the one the run recorded (hydrowf/formats: id@version), so a newer
+    def output_data(self, run: RunStatus) -> dict[str, DatatypeLego]:
+        """Pipeline output name -> its datatype, for the outputs whose datatype has STAC storage with
+        `item_from`. The datatype is the one the run recorded (hydrowf/formats: id@version), so a newer
         version published since doesn't change an old job's Item. Runs from before formats, and recorded
-        versions no longer offered, fall back to the pipeline's format at the data lego's latest version."""
+        versions no longer offered, fall back to the pipeline's format at the datatype's latest version."""
         found = self.pipeline_legos(run.pipeline, run.labels.get("hydrowf/version", ""))
         if found is None:
             return {}
         pipeline, legos = found
-        by_key = {(x.id, x.version): x for x in legos if isinstance(x, DataLego)}
-        latest = latest_data(legos)
+        by_key = {(x.id, x.version): x for x in legos if isinstance(x, DatatypeLego)}
+        latest = latest_datatypes(legos)
         written = {**output_formats(pipeline, legos), **run.formats}   # what the run recorded wins
         data = {}
         for name, ref in written.items():
@@ -511,7 +536,7 @@ class ArgoManager(BaseManager):
                 data[name] = lego
         return data
 
-    def item_for(self, run: RunStatus, name: str, url: str, lego: DataLego) -> dict:
+    def item_for(self, run: RunStatus, name: str, url: str, lego: DatatypeLego) -> dict:
         """{"item": <STAC Item>} for the directory output `url`, or {"item_error": <why not>}."""
         manifest_path = lego.storage.item_from
         try:
