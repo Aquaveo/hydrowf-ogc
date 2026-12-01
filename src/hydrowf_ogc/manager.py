@@ -72,6 +72,7 @@ from hydrowf_ogc.deletes import Eraser, Undeletable, erased, overlaps
 from hydrowf_ogc.downloads import Presigner, TooLarge, clean_key, presigner_from, split_s3_url
 from hydrowf_ogc.processor import PipelineProcessor
 from hydrowf_ogc.publish import Publisher, Unpublishable, publisher_from, stored
+from hydrowf_ogc.quota import GB, OverQuota, Usage, quota_bytes
 from hydrowf_ogc.registry import LEGO, RegistryError, RegistryProcesses, RemoteRegistry
 from hydrowf_ogc.uploads import TOOL_AUTHORS, NoUploads, Uploads, uploads_from
 from hydrowf_ogc import data as datalegos
@@ -84,6 +85,18 @@ class BadExecuteRequest(ProcessorExecuteError):
     """The inputs don't fit the pipeline (HTTP 400 instead of pygeoapi's default 500)."""
     http_status_code = 400
     ogc_exception_code = "InvalidParameterValue"
+
+
+class OverQuotaToRun(ProcessorExecuteError):
+    """The caller is at their storage quota (quota.py): a 413, with their usage in the message."""
+    http_status_code = 413
+    ogc_exception_code = "QuotaExceeded"
+
+
+class StorageUnknown(ProcessorExecuteError):
+    """The caller's usage can't be read (the bucket): a 503, never a run past the quota."""
+    http_status_code = 503
+    ogc_exception_code = "ServiceUnavailable"
 
 
 class CredentialsUnavailable(Exception):
@@ -221,6 +234,12 @@ def reader_from(section: object, bucket: str, vendor: Vendor | None) -> Reader |
                   s3_endpoint=section.get("s3_endpoint", ""), region=vendor.region)
 
 
+def usage_text(usage: dict) -> str:
+    """A user's usage by part, for a refusal: "runs 1.2 GB, data 0.3 GB, uploads 0.0 GB"."""
+    return ", ".join(f"{part} {usage[part] / GB:.1f} GB" for part in ("runs", "data", "uploads", "other")
+                     if usage[part] or part != "other")
+
+
 def keep_days(retention: object) -> int:
     """The config's retention.days: how long a finished job and its outputs are kept. ValueError when
     the section isn't {days: <whole number of days, 1 to MAX_KEEP_DAYS>}."""
@@ -311,6 +330,11 @@ class ArgoManager(BaseManager):
         self.uploads: Uploads | None = manager_def.get("uploads") or uploads_from(
             argo.get("uploads"), self.bucket, self.publisher,
             self.presigner.endpoint if self.presigner else None)
+        quota = quota_bytes(argo.get("quota"))     # quota.py: sizes listed with the reader (downloads)
+        if quota is not None and self.presigner is None:
+            raise ValueError("quota: a user's usage is listed with the `downloads` keys: set `downloads` too")
+        self.usage: Usage | None = manager_def.get("usage") or (
+            Usage(self.presigner.lister, self.bucket, quota) if self.presigner else None)
         # deletes.py: withdraw in the registry, list with the reader (downloads), delete with the writer (uploads)
         self.eraser: Eraser | None = manager_def.get("eraser") or (
             Eraser(self.registry.url, self.uploads.s3, self.presigner.lister, self.bucket)
@@ -339,6 +363,15 @@ class ArgoManager(BaseManager):
                                requested_outputs: dict | None = None, *args, **kwargs):
         if not isinstance(p, PipelineProcessor):
             raise ProcessorExecuteError(user_msg=f"{p!r} is not a PipelineProcessor")
+        if self.usage is not None:                 # before anything is rendered or read
+            try:
+                self.usage.room(caller.owner())
+            except OverQuota as err:
+                raise OverQuotaToRun(user_msg=f"{err} ({usage_text(err.usage)}): delete data or jobs to run "
+                                              "again") from err
+            except BucketUnavailable as err:
+                LOGGER.warning("execute: the caller's usage can't be read: %s", err)
+                raise StorageUnknown(user_msg="your storage use can't be read right now") from err
         try:
             workflow = render(p.pipeline, p.legos, data_dict, self.entrypoints.get, name=job_id, reader=self.reader,
                               labels={caller.OWNER_LABEL: caller.owner()}, keep_days=self.keep_days,
@@ -595,8 +628,15 @@ class ArgoManager(BaseManager):
         if prefix == location:             # a kept output: another live lego of theirs may name it
             answer["kept_for"] = self._live_on(location)
         if not answer["kept_for"]:
-            answer["deleted"] = eraser.erase(prefix)
+            try:
+                answer["deleted"] = eraser.erase(prefix)
+            finally:
+                self._forget_usage()
         return answer
+
+    def _forget_usage(self) -> None:
+        if self.usage is not None:
+            self.usage.forget(caller.owner())
 
     def _finished(self, job: str) -> None:
         """Undeletable (409) while the caller's job `job` runs: a later step may still read its outputs. A job
@@ -648,7 +688,10 @@ class ArgoManager(BaseManager):
         if live:
             raise Undeletable(409, f"{ref} is published as {', '.join(live)}: delete that with "
                                    "DELETE /data/{id}/{version}")
-        return {"job": job_id, "output": ref, "deleted": eraser.erase(key)}
+        try:
+            return {"job": job_id, "output": ref, "deleted": eraser.erase(key)}
+        finally:
+            self._forget_usage()
 
     # ---- data legos (data.py): what the registry snapshot shows this caller
 
@@ -721,13 +764,42 @@ class ArgoManager(BaseManager):
         reached or refuses."""
         if self.uploads is None:
             raise NoUploads("this service takes no uploads (no `uploads` section)")
+        Uploads.check_owner(caller.owner())        # cheap refusals first: a 403 needs no listing
+        self._room(caller.owner())
         return self.uploads.start(caller.owner())
+
+    def _room(self, owner: str, over: bool = False) -> None:
+        """Unpublishable 413 (with the usage) when `owner` is at their quota (`over`: past it), 503 when their
+        usage can't be read. Nothing without a quota."""
+        if self.usage is None:
+            return
+        try:
+            self.usage.room(owner, over=over)
+        except OverQuota as err:
+            raise Unpublishable(413, {"error": str(err), "usage": err.usage}) from err
+        except BucketUnavailable as err:
+            LOGGER.warning("the usage of %s can't be read: %s", owner, err)
+            raise Unpublishable(503, "your storage use can't be read right now") from err
+
+    def get_usage(self) -> dict:
+        """The caller's usage by part, in bytes, and their quota (quota.py). NoData without `downloads`;
+        BucketUnavailable when the bucket can't be listed."""
+        if self.usage is None:
+            raise NoData("this service reads no usage (no `downloads` section)")
+        return self.usage.of(caller.owner())
 
     def publish_upload(self, upload_id: str, request: object) -> dict:
         """The caller's upload `upload_id` published as the data lego `request` names (Uploads.publish)."""
         if self.uploads is None:
             raise NoUploads("this service takes no uploads (no `uploads` section)")
-        return self.uploads.publish(caller.owner(), caller.groups(), caller.identity()[1], upload_id, request)
+        Uploads.check_owner(caller.owner())
+        if not (isinstance(request, dict) and request.get("for") == "platform"):   # platform/ has no quota
+            self._forget_usage()                   # written since any kept listing: count it now
+            self._room(caller.owner(), over=True)  # the upload is counted already: publishing moves it
+        try:
+            return self.uploads.publish(caller.owner(), caller.groups(), caller.identity()[1], upload_id, request)
+        finally:
+            self._forget_usage()
 
     def get_job_credentials(self, job_id: str) -> dict:
         """Read keys for the caller's succeeded job's outputs (credentials.py): short-lived, read-only, and
@@ -845,4 +917,5 @@ class ArgoManager(BaseManager):
         self._run(job_id)                          # only the caller's own
         with job_lookup(job_id):
             self.runtime.delete(job_id)            # its outputs go too (render's artifactGC)
+        self._forget_usage()                       # freed once GC has run: the next check lists again
         return True

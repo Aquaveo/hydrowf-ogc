@@ -54,6 +54,17 @@ class FakePresigner:
     def __init__(self, objects):
         self.objects, self.down, self.calls = dict(objects), False, []
         self.client = type("C", (), {"meta": self._Meta()})()
+        self.lister = self                 # what quota.Usage lists sizes with: list_objects_v2 pages
+
+    def get_paginator(self, name):
+        presigner = self
+
+        class Pages:
+            def paginate(self, Bucket, Prefix):
+                presigner._call("list")
+                yield {"Contents": [{"Key": k, "Size": size} for k, size in sorted(presigner.objects.items())
+                                    if k.startswith(Prefix)]}
+        return Pages()
 
     def _call(self, op):
         self.calls.append(op)
