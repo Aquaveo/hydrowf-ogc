@@ -451,3 +451,9 @@ def test_a_preflight_allows_the_headers_a_browser_asks_for(client, requested, al
     preflight = client.options("/ogc/stac", headers=headers)
     assert preflight.status_code == 204 and preflight.headers["Access-Control-Allow-Headers"] == allowed
     assert preflight.headers["Vary"] == "Access-Control-Request-Headers"
+
+
+def test_an_item_links_its_lego_as_what_describes_it_not_as_another_stac_form(client):
+    found = client.get(f"{GPKG_PATH}/items/alice:basin@1.0.0").json()
+    rels = {link["rel"]: link["href"] for link in found["links"]}
+    assert rels["describedby"] == f"{URL}/data/alice/basin/1.0.0" and "alternate" not in rels

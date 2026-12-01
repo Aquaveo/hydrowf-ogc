@@ -193,7 +193,9 @@ def item(lego: DataLego, contents: Contents, base: str, bucket: str) -> dict | N
             {"rel": "parent", "type": JSON, "href": f"{root}/collections/{collection}"},
             {"rel": "collection", "type": JSON, "href": f"{root}/collections/{collection}"},
             {"rel": "root", "type": JSON, "href": root},
-            {"rel": "alternate", "type": JSON, "href": f"{base}/{path_of(lego)}", "title": "the data lego"},
+            # describedby, not alternate: the lego isn't another STAC form of the Item, and STAC Browser loads
+            # an alternate JSON link as STAC; this one it lists, and opens in a new tab
+            {"rel": "describedby", "type": JSON, "href": f"{base}/{path_of(lego)}", "title": "the data lego"},
         ],
         "assets": assets(lego, contents, base, bucket),
     }
