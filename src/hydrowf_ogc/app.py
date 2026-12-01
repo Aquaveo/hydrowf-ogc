@@ -36,6 +36,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+import re
 from contextlib import aclosing
 from collections.abc import Callable
 from http import HTTPStatus
@@ -461,16 +462,30 @@ def stac_search(api: API, api_request: APIRequest) -> Result:
         api, lambda items, found: catalog.page(items, catalog.search_from(params), url, method, params)))
 
 
+HEADER_NAMES = re.compile(r"[A-Za-z0-9-]+(\s*,\s*[A-Za-z0-9-]+)*")
+
+
+def allowed_headers(requested: str | None) -> str:
+    """The headers a preflight allows: those the browser asks for (STAC Browser sends Accept-Language, other
+    clients their own), when they are a short list of plain header names; else Authorization, Content-Type.
+    Safe for a catalog that allows no credentials: the only header with authority is a bearer token the page
+    already holds."""
+    if requested and len(requested) <= 1024 and HEADER_NAMES.fullmatch(requested.strip()):
+        return requested.strip()
+    return "Authorization, Content-Type"
+
+
 def stac_route(handle, methods: list[str]):
     """`handle` for a /stac path, readable from any origin: OPTIONS (a browser's preflight, which any request
     with a token gets) is answered here, and every answer, 401s, 413s and errors too, carries the CORS
     headers."""
     preflight = {**CORS, "Access-Control-Allow-Methods": ", ".join([*methods, "OPTIONS"]),
-                 "Access-Control-Allow-Headers": "Authorization, Content-Type", "Access-Control-Max-Age": "600"}
+                 "Access-Control-Max-Age": "600", "Vary": "Access-Control-Request-Headers"}
 
     async def wrapped(request: Request) -> Response:
         if request.method == "OPTIONS":
-            return Response(status_code=204, headers=preflight)
+            return Response(status_code=204, headers={**preflight, "Access-Control-Allow-Headers": allowed_headers(
+                request.headers.get("Access-Control-Request-Headers"))})
         try:
             response = await handle(request)
         except Exception:                          # a 500 a browser can read, not an opaque CORS failure
