@@ -435,6 +435,10 @@ may delete job outputs and nothing else there, hydrowf-deploy), so both routes n
     body naming another id or version than asked is `502` (logged), before the withdraw: nothing changes;
   - a kept output whose job still runs is `409`, before the withdraw, as for the output route.
 
+  A run whose pipeline names the version (`{data: {id, version}}`) is then `410` ("data X@v was withdrawn by
+  its owner"), checked on the registry now at each execute that names data, never only on the snapshot
+  (`503` when it can't be read).
+
   `200 {id, version, deleted, kept_for}`, `deleted` counting keys. A bucket failure after the withdraw is `503`:
   some keys may be gone, and asking again withdraws again (no change) and finishes.
 - `DELETE /ogc/jobs/{id}/outputs/{step}/{output}`: the caller's kept output (`keep`) of their finished job (`409`
@@ -554,8 +558,8 @@ Verified earlier through the Tethys portal, with the same manager code:
   request per 1000 objects when it is read again.
 - **A dismissed job's kept outputs can't be deleted by route.** Unpublished, they are reached through the job,
   which is gone; they stay until an operator removes them (or quota sweeps come).
-- **A withdrawn data version is still listed** (`/data`, and accepted as an input whose staging then fails, its
-  bytes gone) until the next registry snapshot (up to `ttl`), and for as long as the registry can't be reached,
+- **A withdrawn data version is still listed** (`/data`, and accepted as an `s3://` input whose staging then
+  fails, its bytes gone; a pipeline naming it is refused at once) until the next registry snapshot (up to `ttl`), and for as long as the registry can't be reached,
   since the last snapshot is served then.
 - **A publish racing a delete.** An output published between a delete's registry check and its delete (either
   route; or deleted between publish's bucket check and the registry storing it) loses its bytes: the lego then

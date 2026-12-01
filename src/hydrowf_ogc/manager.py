@@ -65,7 +65,8 @@ from hydrowf_core.adapters.argo import (FILE_TYPES, MAX_KEEP_DAYS, BadInputs, Re
                                         latest_datatypes, output_formats, render)
 from hydrowf_core.adapters.argo_runtime import ArgoRuntime, RunStatus
 from hydrowf_core.models import Pipeline
-from hydrowf_core.models.lego import (DataLego, DatatypeLego, Lego, LegoId, Port, SemVer, StacStorage, ogc_id)
+from hydrowf_core.models.lego import (DataLego, DataSource, DatatypeLego, Lego, LegoId, Port, SemVer, StacStorage,
+                                      ogc_id)
 from hydrowf_ogc import caller, stac
 from hydrowf_ogc.credentials import Vendor, policy_fits, vendor_from
 from hydrowf_ogc.deletes import Eraser, Undeletable, erased, overlaps
@@ -95,6 +96,18 @@ class OverQuotaToRun(ProcessorExecuteError):
 
 class StorageUnknown(ProcessorExecuteError):
     """The caller's usage can't be read (the bucket): a 503, never a run past the quota."""
+    http_status_code = 503
+    ogc_exception_code = "ServiceUnavailable"
+
+
+class WithdrawnData(ProcessorExecuteError):
+    """The pipeline names a data version its owner withdrew (hydrowf-core design user-data.md 6.4): a 410."""
+    http_status_code = 410
+    ogc_exception_code = "Gone"
+
+
+class RegistryUnavailable(ProcessorExecuteError):
+    """What the run needs from the registry can't be read now: a 503, never a run on a guess."""
     http_status_code = 503
     ogc_exception_code = "ServiceUnavailable"
 
@@ -372,6 +385,7 @@ class ArgoManager(BaseManager):
             except BucketUnavailable as err:
                 LOGGER.warning("execute: the caller's usage can't be read: %s", err)
                 raise StorageUnknown(user_msg="your storage use can't be read right now") from err
+        self._check_data_sources(p.pipeline)
         try:
             workflow = render(p.pipeline, p.legos, data_dict, self.entrypoints.get, name=job_id, reader=self.reader,
                               labels={caller.OWNER_LABEL: caller.owner()}, keep_days=self.keep_days,
@@ -388,6 +402,23 @@ class ArgoManager(BaseManager):
         self.check_inputs(p, data_dict)
         self.runtime.submit(workflow)
         return MIMETYPE, None, JobStatus.accepted
+
+    def _check_data_sources(self, pipeline: Pipeline) -> None:
+        """WithdrawnData when a step's {data: {id, version}} isn't among the data legos the caller may use as
+        the registry holds them now: its owner withdrew it (its bytes are gone), which the snapshot, up to
+        `ttl` old, may not show yet. RegistryUnavailable when the registry can't be read."""
+        named = sorted({(source.data.id, source.data.version) for step in pipeline.steps
+                        for source in step.inputs.values() if isinstance(source, DataSource)})
+        if not named or self.registry is None:
+            return
+        try:
+            live = {(b.get("id"), b.get("version")) for b in self.registry.data_now(caller.identity()[1] or "")}
+        except RegistryError as err:
+            LOGGER.warning("execute: the registry can't be read: %s", err)
+            raise RegistryUnavailable(user_msg="the registry can't be read right now") from err
+        gone = [f"{lego_id}@{version}" for lego_id, version in named if (lego_id, version) not in live]
+        if gone:
+            raise WithdrawnData(user_msg=f"data {', '.join(gone)} was withdrawn by its owner")
 
     def _execute_handler_sync(self, p, job_id, data_dict, *args, **kwargs):
         # A run takes minutes: never hold an HTTP request open for it. The process description
