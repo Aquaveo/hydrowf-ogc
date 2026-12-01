@@ -517,7 +517,8 @@ class ArgoManager(BaseManager):
 
     def start_upload(self) -> dict:
         """A new upload of the caller's and keys that may write only it. NoUploads without an `uploads`
-        section; IssuerUnavailable when STS can't be reached or refuses."""
+        section; Unpublishable (403) for a caller whose sub isn't a UUID; IssuerUnavailable when STS can't be
+        reached or refuses."""
         if self.uploads is None:
             raise NoUploads("this service takes no uploads (no `uploads` section)")
         return self.uploads.start(caller.owner())
