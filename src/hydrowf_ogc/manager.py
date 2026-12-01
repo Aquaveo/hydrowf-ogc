@@ -28,7 +28,10 @@ pygeoapi config:
         output_dir: /tmp                           # required by pygeoapi's schema; unused
 
 With `registry` (or HYDROWF_REGISTRY_URL), the processes are the registry's pipelines, each version
-as `<id>@<version>` and the latest as `<id>`; the config's process resources are then not used. A caller
+as `<ns>:<name>@<version>` and the latest as `<ns>:<name>` (a lego id's `/` as `:`: core's ogc_id); the
+config's process resources are then not used. Without it, each resource's key should be its pipeline's
+`<ns>:<name>` (or `…@<version>`), so a job's process id (from its labels) names it; a key that doesn't is
+logged at startup. A caller
 sees and runs the public ones and their own (the registry read with their token: registry.py; over an
 http:// registry URL, that token crosses the cluster network unencrypted).
 
@@ -296,6 +299,13 @@ class ArgoManager(BaseManager):
             (argo.get("credentials") or {}).get("steps"), self.bucket, self.vendor)
         if self.registry:                          # the processes come from hydrowf-registry, not resources
             self.processes = RegistryProcesses(self.registry)
+        else:
+            for process_id, conf in (self.processes or {}).items():
+                ref = (conf.get("processor") or {}).get("pipeline") or {}
+                if ref and process_id not in (ogc_id(str(ref.get("id"))),
+                                              f"{ogc_id(str(ref.get('id')))}@{ref.get('version')}"):
+                    LOGGER.warning("process %s runs pipeline %s@%s: its jobs will name %s, which isn't this key",
+                                   process_id, ref.get("id"), ref.get("version"), ogc_id(str(ref.get("id"))))
 
     def get_processor(self, process_id: str) -> BaseProcessor:
         if not self.registry:

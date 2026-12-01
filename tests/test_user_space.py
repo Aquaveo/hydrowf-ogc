@@ -212,3 +212,15 @@ def test_a_render_precondition_failing_is_the_services_fault_not_the_callers(mon
 def test_a_jobs_process_id_is_its_pipelines_id_as_one_path_segment(pipeline, process_id):
     from hydrowf_ogc.manager import job_dict
     assert job_dict(RunStatus("j", "Succeeded", pipeline=pipeline))["process_id"] == process_id
+
+
+def test_a_file_mode_process_key_that_isnt_its_pipelines_id_is_logged(caplog):
+    from test_manager import PROCESSOR
+
+    from hydrowf_ogc.manager import ArgoManager
+    with caplog.at_level("WARNING"):
+        ArgoManager({"name": "x", "runtime": FakeRuntime(), "connection": {"bucket": "my-bucket"},
+                     "processes": {"ngiab-simulation": {"type": "process", "processor": PROCESSOR},
+                                   "hydrowf:ngiab-simulation": {"type": "process", "processor": PROCESSOR}}})
+    assert "process ngiab-simulation runs pipeline hydrowf/ngiab-simulation" in caplog.text
+    assert "process hydrowf:ngiab-simulation runs" not in caplog.text

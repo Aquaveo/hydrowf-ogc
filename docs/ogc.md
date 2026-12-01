@@ -338,7 +338,7 @@ tokens for two clients A and B (client credentials, audience mapper):
 
 | Request | Answer |
 |---|---|
-| anonymous `GET /ogc`, `/ogc/processes`, `/ogc/processes/ngiab-simulation` | 200; every link carries `PYGEOAPI_SERVER_URL` |
+| anonymous `GET /ogc`, `/ogc/processes`, `/ogc/processes/hydrowf:ngiab-simulation` | 200; every link carries `PYGEOAPI_SERVER_URL` |
 | anonymous `GET /ogc/jobs` | 401, `WWW-Authenticate: Bearer` |
 | `GET /ogc/jobs` or `/ogc/processes` with a garbage bearer token | 401 each |
 | `GET /ogc/processes` with `Authorization: Basic …` | 200 |

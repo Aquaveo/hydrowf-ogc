@@ -6,15 +6,17 @@ file fails at startup instead of on a user's request.
 The service (`RemoteRegistry`) is read over HTTP: its public legos, one request, kept for `ttl` seconds.
 
     registry = RemoteRegistry("http://hydrowf-registry:8000", ttl=60)
-    registry.processes()      # {"ngiab-simulation": Pipeline, "ngiab-simulation@0.1.0": Pipeline, ...}
+    registry.processes()      # {"hydrowf:ngiab-simulation": Pipeline, "hydrowf:ngiab-simulation@0.2.0": ...}
     registry.legos()          # every public lego that validates, for render() and the descriptions
     registry.processes(owner, token)    # the same, plus the caller's own pipelines
 
-Each pipeline version is a process `<id>@<version>`, and `<id>` is its latest version. Anonymously,
+Each pipeline version is a process `<ns>:<name>@<version>`, and `<ns>:<name>` is its latest version (a lego
+id `<ns>/<name>` as one URL path segment: core's ogc_id). Anonymously,
 only public legos are used, whatever the service answers. With a caller (their owner id and verified
 bearer token), the registry is read with their token, as it answers them: public legos and their own.
 Of those, a lego that isn't public is kept only when its owner is the caller, whatever the service
-answers; registry ids belong to whoever published them first, so a caller's id never shadows another's.
+answers; an id's namespace is its owner's (the registry decides who publishes under it), so a caller's id
+never shadows another's.
 A caller's view is kept for `ttl` seconds too, for at most MAX_CALLERS callers at once. The token goes to
 the configured registry URL only, nothing is followed; over an http:// URL (an in-cluster Service), it
 crosses the cluster network unencrypted: use https, or keep that network private.

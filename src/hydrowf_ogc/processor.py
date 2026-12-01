@@ -35,7 +35,7 @@ class PipelineProcessor(BaseProcessor):
 
     @classmethod
     def from_legos(cls, process_id: str, pipeline: Pipeline, legos: list[Lego]) -> PipelineProcessor:
-        """The process `process_id` (e.g. ngiab-simulation@0.1.0) running `pipeline`, with `legos` holding
+        """The process `process_id` (e.g. hydrowf:ngiab-simulation@0.1.0) running `pipeline`, with `legos` holding
         its tools and data. The description's id is the process id, so it matches the process's URL."""
         processor = cls.__new__(cls)
         processor.legos, processor.pipeline = legos, pipeline
