@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import threading
 from collections import OrderedDict
+from collections.abc import Callable
 from urllib.parse import quote
 
 from boto3.exceptions import Boto3Error
@@ -84,6 +85,28 @@ def hosted(lego: DataLego) -> DataLego:
     if lego.location is None:
         raise NoData(f"{lego.id}@{lego.version} isn't kept here ({'a URL' if lego.url else 'Iceberg tables'})")
     return lego
+
+
+def holding(legos: list[Lego], key: str, folder: Callable[[DataLego], str | None]) -> list[DataLego]:
+    """The hosted data legos among `legos` whose location covers `key` (a run's s3:// input). A location
+    ending in "/" covers itself and every key under it. Any other covers its exact key; a key under it (or
+    it with a "/", which Argo and read keys take as a prefix) only when `folder` (Files.folder: the bucket)
+    says it is a folder: an upload of `f` and `f/x` published as `f` is `f` alone. A location under
+    users/<sub>/ that isn't its owner's covers nothing (the registry refuses one: never trusted alone)."""
+    found = []
+    for lego in legos:
+        if not isinstance(lego, DataLego) or not lego.location:
+            continue
+        location = lego.location
+        if location.startswith("users/") and location.split("/")[1] != lego.owner:
+            continue
+        if location.endswith("/"):
+            covered = (key.rstrip("/") + "/").startswith(location)
+        else:
+            covered = key == location or (key.startswith(location + "/") and folder(lego) == location + "/")
+        if covered:
+            found.append(lego)
+    return found
 
 
 def plain_path(path: str) -> bool:

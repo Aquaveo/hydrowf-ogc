@@ -13,10 +13,13 @@ from test_manager import ME, SOMEONE, FakeRuntime
 from test_registry_processes import CONFIG, REPO
 
 from hydrowf_core.auth import BearerAuth
-from hydrowf_core.models.lego import DataLego
+from hydrowf_core.models.lego import DataLego, Port
 from hydrowf_ogc import app as service
+from hydrowf_ogc import caller
 from hydrowf_ogc.credentials import Vendor
-from hydrowf_ogc.data import Files, Shapes
+from hydrowf_ogc.data import BucketUnavailable, Files, Shapes
+from hydrowf_ogc.manager import ArgoManager, BadExecuteRequest, ForbiddenInput
+from hydrowf_ogc.registry import RegistryError
 
 GPKG = {"id": "hydrowf/hydrofabric-gpkg", "version": "1.0.0"}
 PLATFORM = {"kind": "data", "id": "hydrowf/conus-region", "version": "1.0.0", "title": "CONUS region",
@@ -319,3 +322,103 @@ def test_read_keys_are_refused(client, sts, path, headers, status):
     response = client.get(f"/ogc/data/{path}/credentials", headers=headers)
     assert response.status_code == status and response.headers["Cache-Control"] == "no-store"
     assert sts.calls == []
+
+
+# ---- data as a run's s3:// input (check_inputs)
+
+
+class Inputs:
+    """What check_inputs reads of a processor: the pipeline's inputs, a file, a directory and a dataset port
+    of `data` (or a file port of `formats`)."""
+
+    def __init__(self, data=GPKG["id"], formats=()):
+        ports = ([Port(name="f", type="file", formats=list(formats))] if formats else
+                 [Port(name="f", type="file", data=data), Port(name="d", type="directory", data=data),
+                  Port(name="ds", type="dataset", data=data)])
+
+        class P:
+            inputs = ports
+        self.pipeline = P()
+
+
+def inputs_manager(registry=None, presigner=None, runtime=None):
+    return ArgoManager({"name": "hydrowf_ogc.manager.ArgoManager", "runtime": runtime or FakeRuntime(),
+                        "presigner": presigner, "registry_fetch": registry,
+                        "connection": {"bucket": "my-bucket", "shared_inputs": ["hydrofabric/"],
+                                       **({"registry": {"url": "http://registry.test", "ttl": 1}} if registry else {})},
+                        "processes": {}})
+
+
+def check(m, key, sub=ME, port="d", processor=None):
+    with caller.acting_as(sub, token(sub=sub)):              # execute always has a caller with a token
+        m.check_inputs(processor or Inputs(), {port: f"s3://my-bucket/{key}"})
+
+
+@pytest.mark.parametrize("key, sub", [
+    (PLATFORM["location"], SOMEONE),                       # public, one object
+    (MINE["location"], ME),                                # one's own private folder
+    (MINE["location"].rstrip("/"), ME),                    # ... named without its "/"
+    (MINE["location"] + "zarr/0.0", ME),                   # ... or a key in it
+    (BOTH["location"], SOMEONE),                           # an upload published as its file f
+    (OUTPUT["location"], SOMEONE),                         # a kept directory output, whole
+    (OUTPUT["location"] + "/", SOMEONE),                   # ... as a folder: the bucket says it is one
+    (OUTPUT["location"] + "/2026-01-01T00", SOMEONE),      # ... or a key in it
+], ids=["public-object", "own-folder", "own-folder-no-slash", "in-own-folder", "file-of-upload", "kept-output",
+        "kept-output-folder", "in-kept-output"])
+@pytest.mark.parametrize("port", ["f", "d", "ds"])
+def test_the_location_of_data_the_caller_may_use_is_an_input(registry, presigner, key, sub, port):
+    check(inputs_manager(registry, presigner), key, sub, port)
+
+
+@pytest.mark.parametrize("key, sub", [
+    (MINE["location"], SOMEONE),                           # someone else's private data
+    (BOTH["location"] + "/", SOMEONE),                     # the file as a prefix: f/x is beside the lego
+    (BOTH["location"] + "/x", SOMEONE),                    # beside the file the lego is: not in it
+    (MINE["location"].rstrip("/") + "x/y", ME),            # a sibling that only starts like it
+    (f"users/{ME}/data/alice/my-zarr/2.0.0/", ME),         # the folder above it
+    (f"users/{SOMEONE}/runs/j9/run/out", ME),              # a lego whose location isn't its owner's
+], ids=["theirs-private", "file-as-prefix", "beside-file", "sibling", "parent", "not-the-owners"])
+@pytest.mark.parametrize("port", ["f", "d", "ds"])
+def test_any_other_key_is_still_forbidden(registry, presigner, key, sub, port):
+    registry.public.append({**OUTPUT, "id": "alice/stolen", "location": f"users/{SOMEONE}/runs/j9/run/out"})
+    with pytest.raises(ForbiddenInput, match="a shared input or data you may use"):
+        check(inputs_manager(registry, presigner), key, sub, port)
+
+
+def test_a_key_under_a_location_that_isnt_a_folder_needs_the_bucket(registry):
+    with pytest.raises(ForbiddenInput):                    # no downloads: the bucket can't be asked
+        check(inputs_manager(registry), OUTPUT["location"] + "/", SOMEONE)
+
+
+def test_a_bucket_that_cant_be_asked_is_never_a_pass(registry, presigner):
+    presigner.down = True
+    with pytest.raises(BucketUnavailable):
+        check(inputs_manager(registry, presigner), OUTPUT["location"] + "/", SOMEONE)
+
+
+def test_data_of_another_datatype_is_a_400(registry):
+    with pytest.raises(BadExecuteRequest, match="hydrowf/hydrofabric-gpkg data"):
+        check(inputs_manager(registry), PLATFORM["location"], port="f", processor=Inputs(data="hydrowf/ngen-cng"))
+
+
+def test_any_format_of_a_port_takes_the_data(registry):
+    check(inputs_manager(registry), PLATFORM["location"], port="f",
+          processor=Inputs(formats=["hydrowf/ngen-cng", GPKG["id"]]))
+
+
+def test_one_of_several_legos_at_a_key_of_the_right_datatype_is_enough(registry):
+    # only a kept output's location names no lego: one output published twice, as two datatypes
+    registry.public.append({**OUTPUT, "id": "alice/run-cng", "type": {"id": "hydrowf/ngen-cng", "version": "1.0.0"}})
+    check(inputs_manager(registry), OUTPUT["location"], port="f", processor=Inputs(data="hydrowf/ngen-cng"))
+    check(inputs_manager(registry), OUTPUT["location"], port="f")
+
+
+def test_an_unreadable_registry_is_never_a_pass(registry):
+    registry.down = True
+    with pytest.raises(RegistryError):
+        check(inputs_manager(registry), PLATFORM["location"])
+
+
+def test_without_a_registry_data_keys_are_forbidden():
+    with pytest.raises(ForbiddenInput):
+        check(inputs_manager(), PLATFORM["location"])

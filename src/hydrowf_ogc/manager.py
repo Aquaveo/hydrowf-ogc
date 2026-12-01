@@ -65,7 +65,7 @@ from hydrowf_core.adapters.argo import (FILE_TYPES, MAX_KEEP_DAYS, BadInputs, Re
                                         latest_datatypes, output_formats, render)
 from hydrowf_core.adapters.argo_runtime import ArgoRuntime, RunStatus
 from hydrowf_core.models import Pipeline
-from hydrowf_core.models.lego import DatatypeLego, Lego, Port, StacStorage, ogc_id
+from hydrowf_core.models.lego import DataLego, DatatypeLego, Lego, Port, StacStorage, ogc_id
 from hydrowf_ogc import caller, stac
 from hydrowf_ogc.credentials import Vendor, policy_fits, vendor_from
 from hydrowf_ogc.downloads import Presigner, TooLarge, clean_key, presigner_from, split_s3_url
@@ -362,7 +362,8 @@ class ArgoManager(BaseManager):
         Argo reads inputs with the cluster's own credentials, so this is the only thing between a
         caller and any key in the bucket. A key may be the output of one of the caller's jobs (render
         stores them under users/<owner>/runs/<job id>/, jobs from before it under <job id>/; job id =
-        workflow name) or under a shared prefix.
+        workflow name), under a shared prefix, or the location of a data lego the caller may use (public,
+        or their own), of one of the port's datatypes.
         Port defaults come from the registry, not the caller, and aren't checked.
         """
         me = caller.owner()
@@ -381,10 +382,26 @@ class ArgoManager(BaseManager):
                                                  "with no empty, . or .. part")
             may_read, run = self._may_read(key, me)
             if not may_read:
-                raise ForbiddenInput(user_msg=f"input {port.name}: {url} is neither an output of one of "
-                                              "your jobs nor a shared input")
+                legos = self._data_at(key)
+                if not legos:
+                    raise ForbiddenInput(user_msg=f"input {port.name}: {url} is not an output of one of your "
+                                                  "jobs, a shared input or data you may use")
+                if not any(lego.type.id in port.choices for lego in legos):
+                    raise BadExecuteRequest(user_msg=f"input {port.name}: {url} is {legos[0].type.id} data "
+                                                     f"({legos[0].id}@{legos[0].version}); this input takes "
+                                                     f"{', '.join(port.choices)}")
+                run = None                         # someone else's run, maybe: the lego's datatype is what counts
             if run is not None and (problem := self._type_problem(port, key, run)):
                 raise BadExecuteRequest(user_msg=f"input {port.name}: {problem}")
+
+    def _data_at(self, key: str) -> list[DataLego]:
+        """The data legos the caller may use (public, or their own with a token) whose location covers `key`
+        (data.holding; a key under a location that isn't "/"-ended needs the bucket's word, so `downloads`).
+        None without a registry. RegistryError or BucketUnavailable, never a pass, when either can't be read."""
+        if self.registry is None:
+            return []
+        legos = self.registry.snapshot(*caller.identity()).legos
+        return datalegos.holding(legos, key, self._files().folder if self.presigner is not None else lambda _: None)
 
     def _type_problem(self, port: Port, key: str, run: RunStatus) -> str | None:
         """Why the output at `key` of the caller's job `run` (_may_read's answer) can't feed `port`: its run
