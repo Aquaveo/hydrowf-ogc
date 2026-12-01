@@ -289,6 +289,11 @@ output a data lego of the caller's in hydrowf-registry
 {"id": "alice/my-basin-run", "version": "1.0.0", "title": "My basin run", "visibility": "public"}
 ```
 
+Public data says when it is (hydrowf-registry refuses it otherwise: the STAC catalog finds it by time). Without
+`extent.start_datetime`/`end_datetime` in the body, the output's manifest (its datatype's `item_from`, read with
+`downloads`) gives the period, and its `bbox` unless the body gives one: they become the lego's `extent`. No
+period either way is `422`; a bucket that can't be read, `503`.
+
 The body names it (`id`, `version`, `title`, `description`, `visibility`, `extent`; anything else is `400`).
 Everything else comes from the run, never from the client: its `type` is what the step wrote
 (`hydrowf/step-formats`), its `location` is the output's own key, and `produced_by` is this job step. No bytes
@@ -359,6 +364,16 @@ A user puts their own data in their space and publishes it as a data lego of the
    plus `file` when given (one uploaded object; without it the lego is the whole folder), checks the lego with
    hydrowf-core (`422` before anything is copied), copies the upload there server-side, publishes it to
    hydrowf-registry with the caller's token, and deletes the upload: `201` and the stored lego.
+
+   Public data says when it is: without `extent.start_datetime`/`end_datetime`, the published copy's manifest
+   (its datatype's `item_from`, when the lego is the whole upload, not one `file`) gives the period, and its
+   `bbox` unless the request gives one. No period either way is `422`, and the copy is removed before the
+   registry is asked. A manifest has the shape tools write ([stac.py](../src/hydrowf_ogc/stac.py)), at least:
+
+   ```json
+   {"manifest_version": "0.2", "start_datetime": "2021-01-01T00:00:00Z", "end_datetime": "2021-06-30T00:00:00Z",
+    "bbox": [-71.3, 44.9, -70.9, 45.2], "outputs": [{"path": "region.zarr", "format": "zarr"}]}
+   ```
 
 The copy is what makes publishing final: upload keys can't be revoked and still write for up to 15 minutes, and no key
 covers `data/` or `platform/`. An upload id that isn't the caller's (their prefix is empty) or an empty upload is
@@ -564,6 +579,8 @@ Verified earlier through the Tethys portal, with the same manager code:
 - **A publish racing a delete.** An output published between a delete's registry check and its delete (either
   route; or deleted between publish's bucket check and the registry storing it) loses its bytes: the lego then
   names nothing.
+- **Job results read their manifest with their own reader** (`item_for`), not `stac.read_manifest` as the publish
+  paths do; moving it over is a follow-up.
 - **A copy kept after an unknown registry answer** stays in `data/` if the registry stored nothing; it is
   logged with its prefix for an operator (a sweep against the registry is a follow-up).
 - **Uploads: no expiry yet.** An upload counts against the quota, and one never published stays until the uploads expiry rule comes (with `AbortIncompleteMultipartUpload` for parts left behind). Publishing

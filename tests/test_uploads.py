@@ -1,5 +1,6 @@
 """Uploads: write keys for one upload, and publishing it as a data lego (hydrowf-core design user-data.md 5)."""
 import copy
+import io
 import json
 
 import pytest
@@ -18,6 +19,7 @@ from hydrowf_ogc import caller, uploads as uploads_module
 from hydrowf_ogc.credentials import IssuerUnavailable, Vendor, upload_policy
 from hydrowf_ogc.manager import Unpublishable
 from hydrowf_ogc.publish import PublishUnavailable
+from hydrowf_ogc.stac import MAX_MANIFEST
 from hydrowf_ogc.uploads import NoUploads, Uploads, uploads_from
 
 B = "my-bucket"
@@ -25,6 +27,7 @@ UID = "a" * 32
 COPY = "5" * 32
 UP = f"users/{ME}/uploads/{UID}/"
 DEST = f"users/{ME}/data/alice/region/1.0.0/{COPY}/"
+PERIOD = {"start_datetime": "2020-01-01T00:00:00Z", "end_datetime": "2020-12-31T00:00:00Z"}
 NAMED = {"id": "alice/region", "version": "1.0.0", "title": "My region",
          "type": {"id": "hydrowf/hydrofabric-gpkg", "version": "1.0.0"}}
 
@@ -57,6 +60,14 @@ class FakeS3:
                     yield {"Contents": [{"Key": k} for k in keys[start:start + 1000]]} if keys else {}
         return Pages()
 
+    def get_object(self, Bucket, Key, Range=None):
+        self._maybe_fail("get")
+        if Key not in self.objects:
+            raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+        if Range and not self.objects[Key]:                # bytes=0-N of an empty object: S3's 416
+            raise ClientError({"Error": {"Code": "InvalidRange"}}, "GetObject")
+        return {"Body": io.BytesIO(self.objects[Key])}
+
     def copy(self, source, bucket, key):
         self._maybe_fail("copy")
         self.objects[key] = self.objects[source["Key"]]
@@ -80,8 +91,8 @@ def upload_with(**files):
     return {UP + name: body for name, body in (files or {"region.gpkg": b"gpkg"}).items()}
 
 
-def publish(u, request=NAMED, groups=frozenset(), upload_id=UID, owner=ME):
-    return u.publish(owner, groups, "the-users-token", upload_id, request)
+def publish(u, request=NAMED, groups=frozenset(), upload_id=UID, owner=ME, item_from=None):
+    return u.publish(owner, groups, "the-users-token", upload_id, request, item_from)
 
 
 # ---- the write keys
@@ -138,7 +149,7 @@ def test_an_sts_failure_is_issuer_unavailable():
 
 def test_a_published_upload_is_copied_under_data_published_and_removed():
     u = uploads(upload_with(**{"region.gpkg": b"gpkg", "meta/a.json": b"{}"}))
-    answer = publish(u, {**NAMED, "file": "region.gpkg", "visibility": "public"})
+    answer = publish(u, {**NAMED, "file": "region.gpkg", "visibility": "public", "extent": PERIOD})
     [(lego, user_token)] = u.publisher.sent
     assert user_token == "the-users-token" and lego["location"] == DEST + "region.gpkg"
     assert lego["kind"] == "data" and lego["visibility"] == "public" and "file" not in lego
@@ -424,3 +435,100 @@ def test_an_sts_failure_on_the_route_is_a_503_and_no_store(http):
     response = client.post("/ogc/data/uploads", headers=auth(sub=ME))
     assert response.status_code == 503 and response.headers["Cache-Control"] == "no-store"
     assert "AccessDenied" not in json.dumps(response.json())
+
+
+# ---- public data says when it is: the manifest's period, else the request's
+
+
+MANIFEST = {"manifest_version": "0.2", "bbox": [-71.3, 44.9, -70.9, 45.2],
+            "start_datetime": "2021-01-01T00:00:00+00:00", "end_datetime": "2021-06-30T00:00:00+00:00",
+            "outputs": [{"path": "zarr", "format": "zarr"}]}
+PUBLIC = {**NAMED, "visibility": "public"}
+
+
+def zarr_upload(manifest=MANIFEST):
+    files = {"zarr/.zgroup": b"{}"}
+    if manifest is not None:
+        files["manifest.json"] = json.dumps(manifest).encode()
+    return upload_with(**files)
+
+
+def test_public_data_takes_its_manifests_period_and_place():
+    u = uploads(zarr_upload())
+    publish(u, PUBLIC, item_from="manifest.json")
+    [(lego, _)] = u.publisher.sent
+    assert lego["extent"] == {"start_datetime": "2021-01-01T00:00:00Z", "end_datetime": "2021-06-30T00:00:00Z",
+                              "bbox": [-71.3, 44.9, -70.9, 45.2]}
+
+
+def test_the_requests_place_is_kept_beside_the_manifests_period():
+    u = uploads(zarr_upload())
+    publish(u, {**PUBLIC, "extent": {"bbox": [-1, -1, 1, 1]}}, item_from="manifest.json")
+    [(lego, _)] = u.publisher.sent
+    assert lego["extent"]["bbox"] == [-1, -1, 1, 1] and lego["extent"]["start_datetime"] == "2021-01-01T00:00:00Z"
+
+
+def test_a_period_in_the_request_needs_no_manifest():
+    u = uploads(zarr_upload(None))
+    publish(u, {**PUBLIC, "extent": PERIOD}, item_from="manifest.json")
+    assert "get" not in u.s3.calls and u.publisher.sent[0][0]["extent"] == PERIOD
+
+
+@pytest.mark.parametrize("files, request_, item_from, copied", [
+    (zarr_upload(None), PUBLIC, "manifest.json", False),                          # no manifest: never copied
+    (zarr_upload({**MANIFEST, "start_datetime": None, "end_datetime": None}), PUBLIC, "manifest.json", True),
+    (zarr_upload(), PUBLIC, None, False),                                         # the datatype names none
+    (zarr_upload(), {**PUBLIC, "file": "zarr/.zgroup"}, "manifest.json", False),  # one file: not its manifest
+], ids=["no-manifest", "no-period", "no-item-from", "one-file"])
+def test_public_data_with_no_period_is_refused_and_its_copy_removed(files, request_, item_from, copied):
+    u = uploads(files)
+    with pytest.raises(Unpublishable, match="public data says when it is") as err:
+        publish(u, request_, item_from=item_from)
+    assert err.value.status == 422 and u.publisher.sent == []
+    assert u.s3.objects == files                           # the upload stays; a copy, if made, is gone
+    assert ("copy" in u.s3.calls) is copied
+
+
+def test_an_unexpected_error_after_the_copy_removes_it():
+    files = zarr_upload()
+    u = uploads(files)
+    u.s3.get_object = lambda **kwargs: (_ for _ in ()).throw(RuntimeError("boom"))
+    with pytest.raises(RuntimeError):
+        publish(u, PUBLIC, item_from="manifest.json")
+    assert u.s3.objects == files and u.publisher.sent == []
+
+
+@pytest.mark.parametrize("manifest, message", [
+    (b"not json", "manifest.json is not a manifest"),
+    (b"", "manifest.json is not a manifest: it is empty"),
+    (b" " * (MAX_MANIFEST + 1), "manifest.json is over"),
+    (json.dumps({**MANIFEST, "start_datetime": "0001-01-01T00:00:00+01:00",
+                 "end_datetime": "0001-01-01T00:00:00+01:00"}).encode(), "past what UTC can say"),
+], ids=["not-json", "empty", "too-large", "out-of-range"])
+def test_a_manifest_that_isnt_one_is_a_422(manifest, message):
+    files = upload_with(**{"zarr/.zgroup": b"{}", "manifest.json": manifest})
+    u = uploads(files)
+    with pytest.raises(Unpublishable, match=message) as err:
+        publish(u, PUBLIC, item_from="manifest.json")
+    assert err.value.status == 422 and u.s3.objects == files and u.publisher.sent == []
+
+
+def test_a_manifest_that_cant_be_read_is_a_503_and_the_copy_removed():
+    files = zarr_upload()
+    u = uploads(files, fail={"get": 0})
+    with pytest.raises(Unpublishable) as err:
+        publish(u, PUBLIC, item_from="manifest.json")
+    assert err.value.status == 503 and u.s3.objects == files and u.publisher.sent == []
+
+
+def test_public_platform_data_takes_its_manifests_period_too():
+    u = uploads(zarr_upload())
+    publish(u, {**PUBLIC, "id": "hydrowf/region", "for": "platform"}, groups=frozenset({"tool-authors"}),
+            item_from="manifest.json")
+    assert u.publisher.sent[0][0]["extent"]["start_datetime"] == "2021-01-01T00:00:00Z"
+
+
+def test_private_data_needs_no_period():
+    u = uploads(zarr_upload(None))
+    publish(u, NAMED, item_from="manifest.json")
+    assert "extent" not in u.publisher.sent[0][0]

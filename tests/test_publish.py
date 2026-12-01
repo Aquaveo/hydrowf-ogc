@@ -1,18 +1,20 @@
 """Publishing a kept step output as a data lego (hydrowf-core design user-data.md 4.2)."""
 import copy
+import io
 import json
 import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
+from botocore.exceptions import ClientError, EndpointConnectionError
 from hera.exceptions import NotFound
 from pygeoapi.process.base import JobNotFoundError
 from starlette.testclient import TestClient
 from test_app import AUDIENCE, ISSUER, URL, StubKeys, token
 from test_caller_pipelines import TokenRegistry
 from test_manager import ME, MINE, SOMEONE, manager
-from test_registry_processes import CONFIG, REPO
+from test_registry_processes import CONFIG, REPO, SHIPPED, FakeRegistry
 from test_user_space import StepRuntime
 
 from hydrowf_core.adapters.argo_runtime import RunStatus
@@ -21,6 +23,7 @@ from hydrowf_ogc import app as service
 from hydrowf_ogc import caller, publish
 from hydrowf_ogc.manager import Unpublishable
 from hydrowf_ogc.publish import Publisher, PublishUnavailable, ServiceToken, post, publisher_from
+from hydrowf_ogc.registry import RemoteRegistry
 
 JOB = "job-done"
 KEY = f"users/{ME}/runs/{JOB}/run/ngen-run/ngen-run.tgz"
@@ -31,6 +34,7 @@ DONE = RunStatus(JOB, "Succeeded", pipeline="hydrowf/ngiab-simulation", labels=L
                                "preprocess/ngen_run": "hydrowf/ngen-run@1.0.0"})
 STEP_OUTPUTS = {JOB: {"run/ngen_run": f"s3://my-bucket/{KEY}",
                       "preprocess/ngen_run": f"s3://my-bucket/users/{ME}/runs/{JOB}/preprocess/ngen-run/ngen-run.tgz"}}
+PERIOD = {"start_datetime": "2020-01-01T00:00:00Z", "end_datetime": "2020-12-31T00:00:00Z"}
 NAMED = {"id": "alice/my-run", "version": "1.0.0", "title": "My basin run"}
 
 
@@ -64,7 +68,7 @@ def as_me():
 
 def test_a_kept_output_is_published_with_its_type_location_and_producer_from_the_run():
     m = publishing()
-    stored = m.publish_output(JOB, "run", "ngen_run", {**NAMED, "visibility": "public"})
+    stored = m.publish_output(JOB, "run", "ngen_run", {**NAMED, "visibility": "public", "extent": PERIOD})
     [(lego, user_token)] = m.publisher.sent
     assert user_token == "the-users-token"                         # whose it is: the caller's token
     assert lego["type"] == {"id": "hydrowf/ngen-run", "version": "1.0.0"}      # what the step wrote
@@ -423,3 +427,120 @@ def test_a_publish_body_isnt_read_for_keep(http):
     client, _ = http
     response = client.post(PUBLISH, json={**NAMED, "keep": 5}, headers={"Authorization": f"Bearer {token(sub=ME)}"})
     assert response.status_code == 400 and "JSON object of" in response.json()["error"]
+
+
+# ---- public kept outputs say when they are: the output's manifest, else the request
+
+
+class ReadingPresigner:
+    """The presigner as publish_output uses it: the output is there (exists, list), and its lister reads files
+    (get_object, as an S3 client)."""
+
+    def __init__(self, files, down=False):
+        self.files, self.down, self.lister = files, down, self
+
+    def exists(self, s3_url):
+        return True
+
+    def list(self, s3_url, limit=1000):
+        return [], False
+
+    def get_object(self, Bucket, Key, Range=None):
+        if self.down:
+            raise EndpointConnectionError(endpoint_url="http://s3.test")
+        if Key not in self.files:
+            raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+        if not self.files[Key]:
+            raise ClientError({"Error": {"Code": "InvalidRange"}}, "GetObject")
+        return {"Body": io.BytesIO(self.files[Key])}
+
+
+RUN_MANIFEST = {"manifest_version": "0.2", "start_datetime": "2021-01-01T00:00:00+00:00",
+                "end_datetime": "2021-01-31T00:00:00+00:00", "outputs": [{"path": "a.nc", "format": "netcdf"}]}
+
+
+def public_publishing(files, down=False):
+    m = publishing()
+    m.registry = RemoteRegistry("http://registry.test", 1, fetch=FakeRegistry())   # ngen-run: stac, manifest.json
+    m.presigner = ReadingPresigner(files, down)
+    return m
+
+
+def test_a_public_output_takes_its_manifests_period():
+    m = public_publishing({f"{KEY}/manifest.json": json.dumps(RUN_MANIFEST).encode()})
+    m.publish_output(JOB, "run", "ngen_run", {**NAMED, "visibility": "public"})
+    [(lego, _)] = m.publisher.sent
+    assert lego["extent"] == {"start_datetime": "2021-01-01T00:00:00Z", "end_datetime": "2021-01-31T00:00:00Z"}
+
+
+@pytest.mark.parametrize("files, status", [
+    ({}, 422),                                                                    # no manifest, no extent
+    ({f"{KEY}/manifest.json": b"{}"}, 422),                                       # not a manifest
+    ({f"{KEY}/manifest.json": b""}, 422),                                         # empty: S3's InvalidRange
+], ids=["no-manifest", "not-a-manifest", "empty"])
+def test_a_public_output_with_no_period_is_refused(files, status):
+    m = public_publishing(files)
+    with pytest.raises(Unpublishable) as err:
+        m.publish_output(JOB, "run", "ngen_run", {**NAMED, "visibility": "public"})
+    assert err.value.status == status and m.publisher.sent == []
+
+
+def test_a_bucket_that_cant_be_read_is_a_503():
+    m = public_publishing({}, down=True)
+    with pytest.raises(Unpublishable) as err:
+        m.publish_output(JOB, "run", "ngen_run", {**NAMED, "visibility": "public"})
+    assert err.value.status == 503
+
+
+def test_without_downloads_a_public_output_gives_its_period():
+    m = publishing()                                       # no presigner: the manifest can't be read here
+    with pytest.raises(Unpublishable, match="public data says when it is"):
+        m.publish_output(JOB, "run", "ngen_run", {**NAMED, "visibility": "public"})
+    m.publish_output(JOB, "run", "ngen_run", {**NAMED, "visibility": "public", "extent": PERIOD})
+    assert m.publisher.sent[0][0]["extent"] == PERIOD
+
+
+@pytest.mark.parametrize("type_ref, item_from", [
+    ({"id": "hydrowf/ngen-run", "version": "1.0.0"}, "manifest.json"),          # stac: its manifest
+    ({"id": "hydrowf/nwm-retrospective-forcing", "version": "1.0.0"}, None),    # external: none
+    ({"id": "hydrowf/no-such", "version": "1.0.0"}, None),
+], ids=["stac", "external", "unknown"])
+def test_a_public_upload_is_published_with_its_datatypes_manifest_name(type_ref, item_from):
+    class Recording:
+        def publish(self, owner, groups, token, upload_id, request, item_from=None):
+            self.item_from = item_from
+            return {}
+    m = manager()
+    m.registry = RemoteRegistry("http://registry.test", 1, fetch=FakeRegistry())
+    m.uploads = Recording()
+    m.publish_upload("a" * 32, {"type": type_ref, "visibility": "public"})
+    assert m.uploads.item_from == item_from
+
+
+def test_an_item_from_that_isnt_a_relative_key_is_never_read():
+    bad = {"kind": "datatype", "id": "alice/odd", "version": "1.0.0", "title": "odd", "visibility": "public",
+           "storage": {"driver": "stac", "format": "other", "item_from": "../../x/manifest.json"}}
+    m = manager()
+    m.registry = RemoteRegistry("http://registry.test", 1, fetch=FakeRegistry(SHIPPED + [bad]))
+    assert m._item_from({"id": "alice/odd", "version": "1.0.0"}) is None
+
+
+def test_a_registry_that_cant_be_read_is_a_503_when_a_period_is_needed():
+    m = public_publishing({})
+    m.registry._fetch.down = True                          # never read: no snapshot to fall back on
+    with pytest.raises(Unpublishable) as err:
+        m.publish_output(JOB, "run", "ngen_run", {**NAMED, "visibility": "public"})
+    assert err.value.status == 503
+
+
+def test_the_requests_place_wins_for_an_output_too():
+    m = public_publishing({f"{KEY}/manifest.json": json.dumps({**RUN_MANIFEST, "bbox": [1, 1, 2, 2]}).encode()})
+    m.publish_output(JOB, "run", "ngen_run", {**NAMED, "visibility": "public", "extent": {"bbox": [-1, -1, 1, 1]}})
+    assert m.publisher.sent[0][0]["extent"]["bbox"] == [-1, -1, 1, 1]
+
+
+@pytest.mark.parametrize("visibility", ["owner", "group"])
+def test_data_that_isnt_public_needs_no_period(visibility):
+    m = publishing()
+    m.publish_output(JOB, "run", "ngen_run", {**NAMED, "visibility": visibility})
+    assert "extent" not in m.publisher.sent[0][0]

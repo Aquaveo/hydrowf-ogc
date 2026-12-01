@@ -129,7 +129,7 @@ class FakeUploads:
         self.calls.append("start")
         return {"upload_id": "u"}
 
-    def publish(self, owner, groups, token, upload_id, request):
+    def publish(self, owner, groups, token, upload_id, request, item_from=None):
         self.calls.append("publish")
         return {"id": "alice/x"}
 

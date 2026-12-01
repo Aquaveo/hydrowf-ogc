@@ -31,7 +31,8 @@ import mimetypes
 from datetime import datetime, timezone
 from typing import Annotated, Any, Optional
 
-from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from botocore.exceptions import ClientError
+from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from hydrowf_ogc.downloads import Presigner, clean_key
 
@@ -111,6 +112,70 @@ class Manifest(Lenient):
 
 def utc_text(value: datetime) -> str:
     return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+NO_PERIOD = ("public data says when it is, so the catalog can find it: give extent.start_datetime and "
+             "extent.end_datetime (the period it covers; a static dataset: its release, as both), or publish "
+             "data whose manifest has a period")
+
+
+def needs_period(lego: dict) -> bool:
+    """Whether a data lego about to be published is public and doesn't say when it is (hydrowf-registry's
+    catalog_problem refuses it then)."""
+    extent = lego.get("extent")
+    return lego.get("visibility") == "public" and not (isinstance(extent, dict) and extent.get("start_datetime"))
+
+
+class NotAManifest(ValueError):
+    """The object read as a manifest isn't one (empty, too large, or not the shape above). Its message names
+    the file, never its key."""
+
+
+NOT_FOUND = ("404", "NoSuchKey", "NotFound")
+
+
+def read_manifest(client, bucket: str, key: str) -> Manifest | None:
+    """The manifest at `key`, read with `client` (an S3 client) at most MAX_MANIFEST bytes; None when there is
+    no object there. NotAManifest when it is empty, too large or not a manifest; any other S3 error is raised
+    as it is (the bucket can't be read)."""
+    name = key.rsplit("/", 1)[-1]
+    try:
+        body = client.get_object(Bucket=bucket, Key=key, Range=f"bytes=0-{MAX_MANIFEST}")["Body"]
+        try:
+            raw = body.read(MAX_MANIFEST + 1)
+        finally:
+            body.close()
+    except ClientError as err:
+        code = err.response.get("Error", {}).get("Code")
+        if code in NOT_FOUND:
+            return None
+        if code == "InvalidRange":                 # bytes=0-N of an empty object
+            raise NotAManifest(f"{name} is not a manifest: it is empty") from err
+        raise
+    if len(raw) > MAX_MANIFEST:
+        raise NotAManifest(f"{name} is over {MAX_MANIFEST} bytes")
+    try:
+        return Manifest.model_validate_json(raw)
+    except ValidationError as err:
+        first = err.errors()[0]
+        where = ".".join(str(part) for part in first["loc"]) or "manifest"
+        raise NotAManifest(f"{name} is not a manifest: {where}: {first['msg']}") from err
+
+
+def with_period(lego: dict, manifest: Manifest | None) -> dict:
+    """`lego` with the manifest's period (and bbox, unless the lego gives one) as its extent. ValueError
+    (NO_PERIOD) when there is no manifest, or it has no period (or one past what UTC can say)."""
+    if manifest is None or manifest.start_datetime is None:
+        raise ValueError(NO_PERIOD)
+    extent = dict(lego.get("extent") or {})
+    try:
+        start, end = utc_text(manifest.start_datetime), utc_text(manifest.end_datetime)
+    except OverflowError as err:                   # e.g. 0001-01-01T00:00:00+01:00
+        raise ValueError("the manifest's period is past what UTC can say") from err
+    extent.update(start_datetime=start, end_datetime=end)
+    if manifest.bbox is not None and extent.get("bbox") is None:
+        extent["bbox"] = list(manifest.bbox)
+    return {**lego, "extent": extent}
 
 
 def asset(output: Output, s3_url: str, presigner: Presigner) -> dict[str, Any]:
