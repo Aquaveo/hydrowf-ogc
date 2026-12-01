@@ -34,8 +34,23 @@ MAX_ANSWER = 1024 * 1024                   # bytes: a stored lego, or a registry
 EARLY = 30                                 # seconds before a service token expires that a new one is fetched
 
 
+# Registry refusals, mostly of the user's lego (logged too: a 403 can also be this service's role or azp).
+PASSED_THROUGH = {403, 409, 422}
+
+
 class PublishUnavailable(Exception):
     """The registry or Keycloak can't be reached, or refuses this service: nothing can be published now."""
+
+
+class Unpublishable(Exception):
+    """A lego can't be published as asked: `status` (404 nothing to publish, 400 a bad request, 403 not
+    theirs to publish, 422 a lego core refuses; the registry's 403, 409 or 422 as it said them; 503 the
+    registry, Keycloak or the bucket can't be reached or refuse this service; 502 any other registry answer)
+    and what to say."""
+
+    def __init__(self, status: int, message: object):
+        super().__init__(str(message))
+        self.status, self.message = status, message
 
 
 def post(url: str, body: bytes, headers: dict[str, str]) -> tuple[int, object]:
@@ -139,6 +154,28 @@ class Publisher:
                 return status, answer
             self.service.clear()
         raise AssertionError("unreachable")
+
+
+def stored(publisher: Publisher, lego: dict, user_token: str | None, what: str) -> dict:
+    """The lego the registry stored for the user (201), or Unpublishable: only its refusals of the lego
+    (PASSED_THROUGH, its JSON) reach the client as it said them; anything else is generic, and logged with
+    `what` (e.g. "publishing run/out of job j")."""
+    try:
+        status, answer = publisher.publish(lego, user_token or "")
+    except PublishUnavailable as err:
+        LOGGER.warning("%s: %s", what, err)
+        raise Unpublishable(503, "the registry can't take it right now") from err
+    if status == 201:
+        return answer
+    if status in PASSED_THROUGH and isinstance(answer, dict):    # the registry's own JSON problem
+        LOGGER.info("%s: the registry refused (%s): %.500s", what, status, answer)
+        raise Unpublishable(status, answer)
+    LOGGER.warning("%s: the registry answered %s: %.500s", what, status, answer)
+    if status in PASSED_THROUGH:               # not the registry's JSON: a proxy's page, say; not theirs
+        raise Unpublishable(status, "the registry refused it")
+    if status == 401:                          # after a retry with a new service token (Publisher.publish)
+        raise Unpublishable(503, "the registry can't take it right now")
+    raise Unpublishable(502, "the registry couldn't store it")
 
 
 def publisher_from(section: object, registry_url: str | None, environ: dict | None = None) -> Publisher | None:

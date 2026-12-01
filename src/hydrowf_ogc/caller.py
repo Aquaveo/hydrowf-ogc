@@ -12,6 +12,9 @@ on the Argo workflow, so it must be a valid Kubernetes label value.
 The verified token itself travels too (token()): the registry is read with it, so a caller's own private
 pipelines are among their processes (hydrowf_ogc.registry). It is never logged or stored.
 
+So do the token's Keycloak groups (groups()): a platform upload is sealed only for `tool-authors`, checked
+before anything is copied (the registry checks again when it is published).
+
 So does an execute request's `keep` (keep()): the step outputs to keep past the run. It is no part of OGC
 API - Processes' execute body, and pygeoapi hands the manager only its `inputs`, `outputs` and
 `subscriber`, so the service reads it from the body it already reads (hydrowf_ogc.app).
@@ -29,6 +32,7 @@ OWNER_LABEL = "hydrowf/owner"
 _owner: ContextVar[str | None] = ContextVar("hydrowf_owner", default=None)
 _token: ContextVar[str | None] = ContextVar("hydrowf_token", default=None)
 _keep: ContextVar[tuple[str, ...]] = ContextVar("hydrowf_keep", default=())
+_groups: ContextVar[frozenset[str]] = ContextVar("hydrowf_groups", default=frozenset())
 
 
 class NoCaller(RuntimeError):
@@ -42,13 +46,16 @@ def owner_from(claims: dict) -> str | None:
 
 
 @contextmanager
-def acting_as(owner: str, token: str | None = None, keep: tuple[str, ...] = ()) -> Iterator[None]:
-    """For the length of the block: the caller is `owner`, whose verified bearer token is `token`, and whose
-    execute request keeps `keep`."""
+def acting_as(owner: str, token: str | None = None, keep: tuple[str, ...] = (),
+              groups: frozenset[str] = frozenset()) -> Iterator[None]:
+    """For the length of the block: the caller is `owner`, whose verified bearer token is `token` (naming
+    `groups`), and whose execute request keeps `keep`."""
     owner_reset, token_reset, keep_reset = _owner.set(owner), _token.set(token), _keep.set(tuple(keep))
+    groups_reset = _groups.set(frozenset(groups))
     try:
         yield
     finally:
+        _groups.reset(groups_reset)
         _keep.reset(keep_reset)
         _token.reset(token_reset)
         _owner.reset(owner_reset)
@@ -65,6 +72,11 @@ def owner() -> str:
 def keep() -> tuple[str, ...]:
     """The current execute request's `keep`: "<step>/<output>" names; () when it asked for none."""
     return _keep.get()
+
+
+def groups() -> frozenset[str]:
+    """The Keycloak groups the current request's token names (hydrowf_core.auth.groups_from)."""
+    return _groups.get()
 
 
 def identity() -> tuple[str | None, str | None]:

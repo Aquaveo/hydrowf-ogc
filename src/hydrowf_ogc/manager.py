@@ -70,8 +70,9 @@ from hydrowf_ogc import caller, stac
 from hydrowf_ogc.credentials import Vendor, policy_fits, vendor_from
 from hydrowf_ogc.downloads import Presigner, TooLarge, clean_key, presigner_from, split_s3_url
 from hydrowf_ogc.processor import PipelineProcessor
-from hydrowf_ogc.publish import Publisher, PublishUnavailable, publisher_from
+from hydrowf_ogc.publish import Publisher, Unpublishable, publisher_from, stored
 from hydrowf_ogc.registry import LEGO, RegistryError, RegistryProcesses, RemoteRegistry
+from hydrowf_ogc.uploads import NoUploads, Uploads, uploads_from
 
 LOGGER = logging.getLogger(__name__)
 
@@ -86,18 +87,6 @@ class CredentialsUnavailable(Exception):
     """No read keys for this job (none offered, or its outputs can't be scoped): a 404."""
 
 
-class Unpublishable(Exception):
-    """A kept output can't be published as asked: `status` (404 nothing to publish, 400 a bad request,
-    422 a lego core refuses; the registry's 403, 409 or 422 as it said them; 503 the registry or Keycloak
-    can't be reached or refuses this service; 502 any other registry answer) and what to say."""
-
-    def __init__(self, status: int, message: object):
-        super().__init__(str(message))
-        self.status, self.message = status, message
-
-
-# Registry refusals, mostly of the user's lego (logged too: a 403 can also be this service's role or azp).
-PASSED_THROUGH = {403, 409, 422}
 PUBLISH_FIELDS = {"id", "version", "title", "description", "visibility", "extent"}   # all a client may set
 
 
@@ -315,6 +304,9 @@ class ArgoManager(BaseManager):
             (argo.get("credentials") or {}).get("steps"), self.bucket, self.vendor)
         self.publisher: Publisher | None = manager_def.get("publisher") or publisher_from(
             argo.get("publish"), self.registry.url if self.registry else None)
+        self.uploads: Uploads | None = manager_def.get("uploads") or uploads_from(
+            argo.get("uploads"), self.bucket, self.publisher,
+            self.presigner.client.meta.endpoint_url if self.presigner else None)
         if self.registry:                          # the processes come from hydrowf-registry, not resources
             self.processes = RegistryProcesses(self.registry)
         else:
@@ -519,22 +511,22 @@ class ArgoManager(BaseManager):
         except ValidationError as err:
             first = err.errors()[0]
             raise Unpublishable(422, f"{'.'.join(str(p) for p in first['loc']) or 'lego'}: {first['msg']}") from err
-        try:
-            status, answer = self.publisher.publish(lego, caller.identity()[1])
-        except PublishUnavailable as err:
-            LOGGER.warning("publishing %s of job %s: %s", ref, job_id, err)
-            raise Unpublishable(503, "the registry can't take it right now") from err
-        if status == 201:
-            return answer
-        if status in PASSED_THROUGH and isinstance(answer, dict):    # the registry's own JSON problem
-            LOGGER.info("publishing %s of job %s: the registry refused (%s): %.500s", ref, job_id, status, answer)
-            raise Unpublishable(status, answer)
-        LOGGER.warning("publishing %s of job %s: the registry answered %s: %.500s", ref, job_id, status, answer)
-        if status in PASSED_THROUGH:               # not the registry's JSON: a proxy's page, say; not theirs
-            raise Unpublishable(status, "the registry refused it")
-        if status == 401:                          # after a retry with a new service token (Publisher.publish)
-            raise Unpublishable(503, "the registry can't take it right now")
-        raise Unpublishable(502, "the registry couldn't store it")
+        return stored(self.publisher, lego, caller.identity()[1], f"publishing {ref} of job {job_id}")
+
+    # ---- uploads (uploads.py): the caller's own space, nothing from Argo
+
+    def start_upload(self) -> dict:
+        """A new upload of the caller's and keys that may write only it. NoUploads without an `uploads`
+        section; IssuerUnavailable when STS can't be reached or refuses."""
+        if self.uploads is None:
+            raise NoUploads("this service takes no uploads (no `uploads` section)")
+        return self.uploads.start(caller.owner())
+
+    def seal_upload(self, upload_id: str, request: object) -> dict:
+        """The caller's upload `upload_id` sealed as the data lego `request` names (Uploads.seal)."""
+        if self.uploads is None:
+            raise NoUploads("this service takes no uploads (no `uploads` section)")
+        return self.uploads.seal(caller.owner(), caller.groups(), caller.identity()[1], upload_id, request)
 
     def get_job_credentials(self, job_id: str) -> dict:
         """Read keys for the caller's succeeded job's outputs (credentials.py): short-lived, read-only, and

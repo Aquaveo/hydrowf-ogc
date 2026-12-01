@@ -14,6 +14,8 @@ pygeoapi builds every link as server.url + "/processes":
     GET    /jobs/{id}/credentials                                    read keys for their job's outputs (no-store)
     GET    /jobs/{id}/steps                                          each step's status in their job
     POST   /jobs/{id}/outputs/{step}/{output}/publish                a kept output as a data lego of theirs
+    POST   /data/uploads                                             write keys for a new upload (no-store)
+    POST   /data/uploads/{id}/seal                                   their upload as a data lego of theirs
     DELETE /jobs/{id}
 
 API and its manager are built once, at startup (a bad manager config stops the service there).
@@ -48,10 +50,11 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from hydrowf_core.auth import BearerAuth, bearer_from_env, bearer_token
+from hydrowf_core.auth import BearerAuth, bearer_from_env, bearer_token, groups_from
 from hydrowf_ogc.caller import acting_as, owner_from
 from hydrowf_ogc.credentials import IssuerUnavailable
 from hydrowf_ogc.manager import CredentialsUnavailable, Unpublishable
+from hydrowf_ogc.uploads import NoUploads
 
 LOGGER = logging.getLogger(__name__)
 
@@ -69,8 +72,10 @@ class Unauthorized(Exception):
         self.token_sent = token_sent
 
 
-def caller_for(authorization: str | None, bearer: BearerAuth | None, open_reads: bool) -> str | None:
-    """Who a request acts as: the owner id of its bearer token, or None for an anonymous open read.
+def caller_for(authorization: str | None, bearer: BearerAuth | None,
+               open_reads: bool) -> tuple[str, frozenset[str]] | None:
+    """Who a request acts as: the owner id of its bearer token and the groups it names, or None for an
+    anonymous open read.
 
     `authorization` is the request's Authorization header (None without one), `bearer` the token
     checker (None when bearer tokens are off), `open_reads` whether the route is a catalogue read.
@@ -88,7 +93,7 @@ def caller_for(authorization: str | None, bearer: BearerAuth | None, open_reads:
     owner = owner_from(claims) if claims else None      # claims is None for any token not valid for us
     if owner is None:
         raise Unauthorized("Invalid bearer token", token_sent=True)
-    return owner
+    return owner, groups_from(claims)
 
 
 def unauthorized(err: Unauthorized) -> JSONResponse:
@@ -155,20 +160,20 @@ def endpoint(api: API, bearer: BearerAuth | None, functions: dict[str, ApiFuncti
              keeps: bool = False):
     """The Starlette endpoint that runs functions[method] for the caller its token names. `keeps`: its POST
     body is an execution's, whose `keep` the manager reads (caller.keep)."""
-    def call(function: ApiFunction, api_request: APIRequest, args: tuple, owner: str | None,
+    def call(function: ApiFunction, api_request: APIRequest, args: tuple, who: tuple[str, frozenset[str]] | None,
              token: str | None, keep: tuple[str, ...] = ()) -> Result:
-        if owner is None:
+        if who is None:
             return function(api, api_request, *args)
-        with acting_as(owner, token, keep):            # set in the worker thread that runs the call
+        with acting_as(who[0], token, keep, who[1]):    # set in the worker thread that runs the call
             return function(api, api_request, *args)
 
     async def handle(request: Request) -> Response:
         authorization = request.headers.get("Authorization")
         try:                                           # first: nothing is read for a caller we refuse
-            owner = await run_in_threadpool(caller_for, authorization, bearer, open_reads)
+            who = await run_in_threadpool(caller_for, authorization, bearer, open_reads)
         except Unauthorized as err:                    # (a thread: the token check may fetch the issuer's keys)
             return unauthorized(err)
-        token = bearer_token(authorization) if owner else None    # verified: the registry is read with it
+        token = bearer_token(authorization) if who else None      # verified: the registry is read with it
         api_request = APIRequest(request, api.locales)  # not from_starlette: it reads any body, unbounded
         keep: tuple[str, ...] = ()
         if request.method == "POST":                   # execution and publish take a body
@@ -183,7 +188,7 @@ def endpoint(api: API, bearer: BearerAuth | None, functions: dict[str, ApiFuncti
             return to_response(*api.get_format_exception(api_request))
         method = "GET" if request.method == "HEAD" else request.method
         args = tuple(request.path_params.values())     # process_id or job_id, in path order
-        return to_response(*await run_in_threadpool(call, functions[method], api_request, args, owner, token,
+        return to_response(*await run_in_threadpool(call, functions[method], api_request, args, who, token,
                                                     keep))
 
     return handle
@@ -232,6 +237,36 @@ def job_publish(api: API, api_request: APIRequest, job_id: str, step: str, outpu
         return headers, err.status, message
 
 
+def upload_start(api: API, api_request: APIRequest) -> Result:
+    """POST /data/uploads: a new upload of the caller's and keys that may write only it (hydrowf_ogc.uploads).
+    Not pygeoapi's. The keys are secrets: no-store on every answer."""
+    try:
+        return dict(NO_STORE), HTTPStatus.CREATED, api.manager.start_upload()
+    except NoUploads as err:
+        return dict(NO_STORE), HTTPStatus.NOT_FOUND, {"error": str(err)}
+    except IssuerUnavailable as err:                   # STS unreachable or refusing
+        LOGGER.warning("upload keys: %s", err)
+        return dict(NO_STORE), HTTPStatus.SERVICE_UNAVAILABLE, {"error": "upload keys can't be issued right now"}
+
+
+def upload_seal(api: API, api_request: APIRequest, upload_id: str) -> Result:
+    """POST /data/uploads/{id}/seal: the caller's upload as a data lego of theirs (Uploads.seal). The body
+    names it: {id, version, title, type, description?, visibility?, extent?, file?, for?}; 201 and the
+    stored lego, or the refusal's status and why."""
+    headers = {"Content-Type": "application/json"}
+    try:
+        request = json.loads(api_request._data or b"{}")
+    except ValueError:
+        return headers, HTTPStatus.BAD_REQUEST, {"error": "the body is a JSON object"}
+    try:
+        return headers, HTTPStatus.CREATED, api.manager.seal_upload(upload_id, request)
+    except NoUploads as err:
+        return headers, HTTPStatus.NOT_FOUND, {"error": str(err)}
+    except Unpublishable as err:
+        message = err.message if isinstance(err.message, dict) else {"error": err.message}
+        return headers, err.status, message
+
+
 def no_store(handle):
     """`handle` with Cache-Control: no-store on every answer (401s, format errors, server errors too), and
     GET only: HEAD would issue keys only to drop them, and other methods get this 405 rather than Starlette's."""
@@ -272,6 +307,8 @@ def create_app(config: dict, openapi: dict, bearer: BearerAuth | None) -> Starle
               methods=["GET", "POST", "PUT", "PATCH", "DELETE"]),      # all answered (and no-store) by no_store
         route("/jobs/{job_id}/steps", {"GET": job_steps}),
         route("/jobs/{job_id}/outputs/{step}/{output}/publish", {"POST": job_publish}),
+        route("/data/uploads", {"POST": upload_start}),
+        route("/data/uploads/{upload_id}/seal", {"POST": upload_seal}),
     ])
     app.state.api = api
     return app
