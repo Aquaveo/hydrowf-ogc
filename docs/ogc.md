@@ -245,6 +245,14 @@ as (the `hydrowf/formats` annotation, hydrowf-core), and an output recorded as a
 input takes is `400` (e.g. an `ngen-cng` folder where an `ngen-run` is wanted). A file inside an output,
 a shared key and an output of a run from before formats have no recorded type and are not checked.
 
+A key may also be data: the location of a data lego the caller may use (public, or their own; Data legos
+below), read from the registry snapshot only when the rules above refuse the key. A location ending in `/`
+takes itself and any key under it. Any other location takes its exact key; a key under it (or it with a `/`,
+which Argo and read keys take as a prefix) only when the bucket says the location is a folder (a kept
+directory output; `downloads` on), never for one object: an upload of `f` and `f/x` published as `f` is `f`
+alone. The lego's datatype must be one the input takes (`400` otherwise). Without a registry there is no
+data; before the registry was first read, or when the bucket can't be asked, the job is refused.
+
 ## Where a job's outputs go, and keeping them
 
 Every output of a job is stored in its owner's space, by step name:
@@ -487,9 +495,10 @@ Verified earlier through the Tethys portal, with the same manager code:
 - **No storage quota yet.** Space is bounded only by `retention.days` (30 by default). A per-user
   quota (50 GB: evict the caller's oldest finished jobs, never running ones or one this run reads,
   then refuse) is planned.
-- **A kept output's key is an input only while its job exists.** Published, it is a data lego, an input by
-  `{data: …}` for good; passing its `s3://` key once its job is gone, and deleting it, come next
-  (hydrowf-core design `user-data.md` 6.4, 6.5).
+- **A kept output can't be deleted yet.** Published, it is a data lego, and its `s3://` key stays an input
+  once its job is gone (for anyone it is public to); deleting it comes next (hydrowf-core design `user-data.md` 6.4).
+- **A withdrawn data version is still served** as an input, and read, until the next registry snapshot (up to
+  `ttl`), and for as long as the registry can't be reached, since the last snapshot is served then.
 - **A copy kept after an unknown registry answer** stays in `data/` if the registry stored nothing; it is
   logged with its prefix for an operator (a sweep against the registry is a follow-up).
 - **Uploads: no quota or expiry yet.** An upload is not counted against a quota (phase 3d), and one never published

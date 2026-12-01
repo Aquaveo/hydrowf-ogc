@@ -275,7 +275,7 @@ def test_an_output_of_the_callers_own_job_is_an_input(url):
 ])
 def test_any_other_key_is_forbidden_and_nothing_runs(url):
     m = manager(FakeRuntime([DONE, THEIRS, NOBODYS]))
-    with pytest.raises(ForbiddenInput, match="neither an output of one of your jobs nor a shared input") as err:
+    with pytest.raises(ForbiddenInput, match="not an output of one of your jobs, a shared input or data") as err:
         m.execute_process("hydrowf:ngiab-simulation", run_with(url))
     assert err.value.http_status_code == 403              # the same answer whether the job exists or not
     assert m.runtime.submitted == []
