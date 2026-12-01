@@ -384,7 +384,7 @@ def test_every_catalog_route_answers_a_browsers_preflight(client, path):
     preflight = client.options(path, headers={"Origin": "http://browser.test", "Access-Control-Request-Method": "GET",
                                               "Access-Control-Request-Headers": "authorization"})
     assert preflight.status_code == 204 and preflight.headers["Access-Control-Allow-Origin"] == "*"
-    assert "Authorization" in preflight.headers["Access-Control-Allow-Headers"]
+    assert "authorization" in preflight.headers["Access-Control-Allow-Headers"].lower()   # names: any case
 
 
 def test_a_bad_token_is_a_401_a_browser_can_read(client):
@@ -435,3 +435,25 @@ def test_a_body_nested_past_the_parsers_depth_is_a_400(client):
     body = b'{"intersects": ' + b"[" * 100000 + b"]" * 100000 + b"}"
     response = client.post("/ogc/stac/search", content=body, headers={"Content-Type": "application/json"})
     assert response.status_code == 400 and response.headers["Access-Control-Allow-Origin"] == "*"
+
+
+@pytest.mark.parametrize("requested, allowed", [
+    ("accept-language", "accept-language"),                          # what STAC Browser asks (it was refused)
+    ("authorization, accept-language", "authorization, accept-language"),
+    (None, "Authorization, Content-Type"),
+    ("x\r\nset-cookie: a", "Authorization, Content-Type"),           # not header names: the default
+    ("a," * 600, "Authorization, Content-Type"),                     # too long
+], ids=["stac-browser", "with-token", "none", "malformed", "too-long"])
+def test_a_preflight_allows_the_headers_a_browser_asks_for(client, requested, allowed):
+    headers = {"Origin": "http://browser.test", "Access-Control-Request-Method": "GET"}
+    if requested is not None:
+        headers["Access-Control-Request-Headers"] = requested
+    preflight = client.options("/ogc/stac", headers=headers)
+    assert preflight.status_code == 204 and preflight.headers["Access-Control-Allow-Headers"] == allowed
+    assert preflight.headers["Vary"] == "Access-Control-Request-Headers"
+
+
+def test_an_item_links_its_lego_as_what_describes_it_not_as_another_stac_form(client):
+    found = client.get(f"{GPKG_PATH}/items/alice:basin@1.0.0").json()
+    rels = {link["rel"]: link["href"] for link in found["links"]}
+    assert rels["describedby"] == f"{URL}/data/alice/basin/1.0.0" and "alternate" not in rels
