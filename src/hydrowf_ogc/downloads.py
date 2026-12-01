@@ -35,6 +35,7 @@ from functools import lru_cache
 
 import boto3
 from botocore.config import Config
+from botocore.exceptions import ClientError
 
 MAX_EXPIRES = 7 * 24 * 3600          # SigV4 rejects longer presigned URLs
 MAX_LISTED = 1000                    # files listed (and linked) per directory output
@@ -80,6 +81,22 @@ class Presigner:
             )
         self.client = client(endpoint)                   # signs links for the address clients use
         self.lister = client(internal_endpoint) if internal_endpoint else self.client
+
+    @property
+    def endpoint(self) -> str:
+        """The S3 address clients use (what links are signed for)."""
+        return self.client.meta.endpoint_url
+
+    def exists(self, s3_url: str) -> bool:
+        """Whether that exact object exists (a HEAD, internal endpoint). Errors other than not-found raise."""
+        bucket, key = split_s3_url(s3_url)
+        try:
+            self.lister.head_object(Bucket=bucket, Key=key)
+        except ClientError as err:
+            if err.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
+                return False
+            raise
+        return True
 
     def list(self, s3_url: str, limit: int = MAX_LISTED) -> tuple[list[tuple[str, int]], bool]:
         """The files under a directory s3://<bucket>/<prefix>/ as (path below it, size), at most `limit`,

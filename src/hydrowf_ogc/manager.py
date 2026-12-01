@@ -73,6 +73,8 @@ from hydrowf_ogc.processor import PipelineProcessor
 from hydrowf_ogc.publish import Publisher, Unpublishable, publisher_from, stored
 from hydrowf_ogc.registry import LEGO, RegistryError, RegistryProcesses, RemoteRegistry
 from hydrowf_ogc.uploads import NoUploads, Uploads, uploads_from
+from hydrowf_ogc import data as datalegos
+from hydrowf_ogc.data import BucketUnavailable, NeedsToken, NoData, Shapes
 
 LOGGER = logging.getLogger(__name__)
 
@@ -304,9 +306,10 @@ class ArgoManager(BaseManager):
             (argo.get("credentials") or {}).get("steps"), self.bucket, self.vendor)
         self.publisher: Publisher | None = manager_def.get("publisher") or publisher_from(
             argo.get("publish"), self.registry.url if self.registry else None)
+        self.shapes = Shapes()                     # data.py: each data lego's file-or-folder answer, once
         self.uploads: Uploads | None = manager_def.get("uploads") or uploads_from(
             argo.get("uploads"), self.bucket, self.publisher,
-            self.presigner.client.meta.endpoint_url if self.presigner else None)
+            self.presigner.endpoint if self.presigner else None)
         if self.registry:                          # the processes come from hydrowf-registry, not resources
             self.processes = RegistryProcesses(self.registry)
         else:
@@ -513,6 +516,69 @@ class ArgoManager(BaseManager):
             raise Unpublishable(422, f"{'.'.join(str(p) for p in first['loc']) or 'lego'}: {first['msg']}") from err
         return stored(self.publisher, lego, caller.identity()[1], f"publishing {ref} of job {job_id}")
 
+    # ---- data legos (data.py): what the registry snapshot shows this caller
+
+    def _legos(self) -> list[Lego]:
+        """The legos the caller may use (public, and their own with a token). NoData without a registry;
+        RegistryError when it can't be read."""
+        if self.registry is None:
+            raise NoData("this service reads no registry: it has no data legos")
+        return self.registry.snapshot(*caller.identity()).legos
+
+    def list_datatypes(self) -> list[dict]:
+        return datalegos.datatypes(self._legos())
+
+    def list_data(self, base: str, type_id: str | None = None, mine: bool = False) -> list[dict]:
+        """The data legos the caller may use, of datatype `type_id`, only their own with `mine` (NeedsToken
+        without a token)."""
+        me = caller.identity()[0]
+        if mine and me is None:
+            raise NeedsToken("owner=me needs a bearer token")
+        return datalegos.data(self._legos(), base, type_id, me if mine else None)
+
+    def get_data(self, lego_id: str, version: str, base: str) -> dict:
+        """One data lego as published, with its links and, when it is kept here and downloads are on, its
+        files (each linked through /data/.../files/{path}). NoData for one the caller may not use."""
+        lego = datalegos.find(self._legos(), lego_id, version)
+        answer = {**lego.model_dump(mode="json", exclude_none=True), **datalegos.summary(lego, base)}
+        if lego.location is not None and self.presigner is not None:
+            try:
+                answer["files"], answer["truncated"] = self._files().listing(lego, base)
+            except BucketUnavailable as err:        # the lego is the registry's: it answers without its files
+                LOGGER.warning("data %s@%s: its files can't be listed: %s", lego_id, version, err)
+                answer["files"], answer["truncated"] = None, None
+        return answer
+
+    def _files(self) -> datalegos.Files:
+        if self.presigner is None:
+            raise NoData("this service hands out no download links (no `downloads` section)")
+        return datalegos.Files(self.bucket, self.presigner, self.shapes)
+
+    def data_file_url(self, lego_id: str, version: str, path: str) -> str:
+        """A presigned GET for file `path` of a data lego the caller may use. NoData otherwise, or without
+        downloads."""
+        lego = datalegos.hosted(datalegos.find(self._legos(), lego_id, version))
+        return self._files().url(lego, path)
+
+    def data_credentials(self, lego_id: str, version: str) -> dict:
+        """Read keys for a data lego's location (credentials.py), for a caller with a token who may use it.
+        NoData for one they may not, kept elsewhere, or without `downloads` (whether its location is one object
+        or a folder can't be told); CredentialsUnavailable without keys to give."""
+        caller.owner()                              # a token: keys are never handed out anonymously
+        lego = datalegos.hosted(datalegos.find(self._legos(), lego_id, version))
+        if self.vendor is None:
+            raise CredentialsUnavailable("this service hands out no read keys (no `credentials` section)")
+        key = self._files().folder(lego) or lego.location or ""
+        if not clean_key(key):
+            raise NoData(f"{lego_id}@{version}'s location can't be scoped")
+        try:
+            issued = self.vendor.issue(self.bucket, [key], session=f"data-{lego_id}")
+        except ValueError as err:
+            raise CredentialsUnavailable(str(err)) from err
+        endpoint = self.vendor.endpoint or (self.presigner.endpoint if self.presigner else None)
+        return {**issued, "endpoint": endpoint, "region": self.vendor.region, "bucket": self.bucket,
+                "prefixes": [key]}
+
     # ---- uploads (uploads.py): the caller's own space, nothing from Argo
 
     def start_upload(self) -> dict:
@@ -546,7 +612,7 @@ class ArgoManager(BaseManager):
             issued = self.vendor.issue(self.bucket, keys, session=f"job-{job_id}")
         except ValueError as err:
             raise CredentialsUnavailable(str(err)) from err
-        endpoint = self.vendor.endpoint or (self.presigner.client.meta.endpoint_url if self.presigner else None)
+        endpoint = self.vendor.endpoint or (self.presigner.endpoint if self.presigner else None)
         return {**issued, "endpoint": endpoint, "region": self.vendor.region, "bucket": self.bucket,
                 "prefixes": keys}
 

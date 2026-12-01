@@ -302,6 +302,28 @@ with the client's secret in `HYDROWF_OGC_CLIENT_SECRET`. In Keycloak: a confiden
 with service accounts on, the realm role `produced-by-writer` in its service-account roles, and the
 `hydrowf-api` audience; hydrowf-registry runs with `HYDROWF_OGC_CLIENT_ID=hydrowf-ogc`.
 
+## Data legos
+
+What the registry holds as data, for reading ([data.py](../src/hydrowf_ogc/data.py), hydrowf-core design
+`user-data.md` 6.5, 7.1). It all comes from the registry snapshot /ogc already reads for the caller: public legos
+for anyone, and with a token the caller's own. Someone else's private data, and a withdrawn version, are never in
+it: `404`, as missing data is.
+
+| Route | Answer |
+|---|---|
+| `GET /ogc/datatypes` | the datatypes the caller may use |
+| `GET /ogc/data[?type=<datatype id>&owner=me]` | data legos the caller may use, by id and version: id, version, title, type, owner, visibility, whether it is kept here (`hosted`), a link (`owner=me` needs a token: `401`; any other `owner` is `400`) |
+| `GET /ogc/data/{ns}/{name}/{version}` | the lego as published, and for one kept here (with `downloads` on) its `files`: path, size and a link each (at most 1000, then `truncated`; `null` when the bucket can't be read) |
+| `GET /ogc/data/{ns}/{name}/{version}/files/{path}` | a `302` to a presigned GET of that file, `no-store`: the address is stable (catalog links don't expire), the signed one isn't |
+| `GET /ogc/data/{ns}/{name}/{version}/credentials` | read keys for its location (as for a job's outputs), `no-store`; a token needed, even for public data, and `downloads` on (to tell an object from a folder) |
+
+A `location` ending in `/` is a folder. Any other is the object of that exact key when there is one (an upload
+published with `file`: an upload holding both `f` and `f/x` published as `f` is `f` alone), else the folder under
+it (a kept directory output); the bucket is asked once per id@version. A tool's own file names are listed as
+they are and linked escaped; a path with an empty, `.` or `..` part is `404`. External data (`url`) and Iceberg
+tables have no files or keys here (`404`). Without a registry (`registry` unset), there are no data legos
+(`404`); an unreachable registry, or bucket for files and keys, is `503`.
+
 ## Uploads
 
 A user puts their own data in their space and publishes it as a data lego of theirs
