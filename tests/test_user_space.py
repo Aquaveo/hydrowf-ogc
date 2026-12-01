@@ -183,3 +183,19 @@ def test_read_keys_cover_a_jobs_outputs_in_its_owners_space():
                    "s3://my-bucket/platform/x/1.0.0/s/y"):
         with pytest.raises(CredentialsUnavailable, match="outside the job's own keys"):
             m._own_key(DONE, forged)
+
+
+def test_a_render_precondition_failing_is_the_services_fault_not_the_callers(monkeypatch, caplog):
+    """Only the caller's inputs and keep are a 400; any other ValueError from render is logged and a 500."""
+    from pygeoapi.process.base import ProcessorExecuteError
+
+    from hydrowf_ogc import manager as module
+
+    def broken(*args, **kwargs):
+        raise ValueError("owner 'x/y': one plain key part")
+    monkeypatch.setattr(module, "render", broken)
+    m = manager()
+    with pytest.raises(ProcessorExecuteError) as err:
+        m.execute_process("ngiab-simulation", INPUTS)
+    assert not isinstance(err.value, BadExecuteRequest) and "plain key part" not in err.value.user_msg
+    assert "rendering ngiab-simulation" in caplog.text and m.runtime.submitted == []

@@ -315,8 +315,11 @@ class ArgoManager(BaseManager):
             workflow = render(p.pipeline, p.legos, data_dict, self.entrypoints.get, name=job_id, reader=self.reader,
                               labels={caller.OWNER_LABEL: caller.owner()}, keep_days=self.keep_days,
                               owner=caller.owner(), keep=caller.keep())     # outputs under users/<owner>/runs/
-        except (BadInputs, UnsupportedForArgo, ValueError) as err:
+        except (BadInputs, UnsupportedForArgo) as err:      # the caller's inputs or keep: a 400
             raise BadExecuteRequest(user_msg=str(err)) from err
+        except ValueError as err:          # render's preconditions (owner, name, keep_days): ours, not theirs
+            LOGGER.exception("rendering %s for job %s", p.pipeline.id, job_id)
+            raise ProcessorExecuteError(user_msg="the job could not be prepared; see the service's log") from err
         for step, keys in json.loads(workflow["metadata"]["annotations"].get("hydrowf/reads", "{}")).items():
             if not policy_fits(self.bucket, keys):
                 raise BadExecuteRequest(user_msg=f"step {step} reads {len(keys)} keys in place: more than one "

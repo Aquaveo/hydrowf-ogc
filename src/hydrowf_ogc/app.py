@@ -27,9 +27,8 @@ way to the manager.
 """
 from __future__ import annotations
 
-import json
-
 import copy
+import json
 import logging
 from contextlib import aclosing
 from collections.abc import Callable
@@ -110,7 +109,9 @@ class BadKeep(Exception):
 def keep_from(body: bytes) -> tuple[str, ...]:
     """The execute body's `keep`: the step outputs to keep past the run ("<step>/<output>", at most
     MAX_KEEP). () without one, or for a body that isn't a JSON object (pygeoapi answers that itself).
-    Whether each names a step's output is render's check (a 400 from the manager)."""
+    Whether each names a step's output is render's check (a 400 from the manager). json.loads takes the
+    raw bytes, so it reads a body that starts with a UTF-8 byte-order mark, which pygeoapi refuses itself
+    (it decodes first): such a request is a 400 before anything runs, so the two needn't agree on it."""
     try:
         data = json.loads(body) if body else {}
     except ValueError:
