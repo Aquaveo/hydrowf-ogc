@@ -244,6 +244,8 @@ def upload_start(api: API, api_request: APIRequest) -> Result:
         return dict(NO_STORE), HTTPStatus.CREATED, api.manager.start_upload()
     except NoUploads as err:
         return dict(NO_STORE), HTTPStatus.NOT_FOUND, {"error": str(err)}
+    except Unpublishable as err:                       # an owner the writer can't write for
+        return dict(NO_STORE), err.status, {"error": str(err.message)}
     except IssuerUnavailable as err:                   # STS unreachable or refusing
         LOGGER.warning("upload keys: %s", err)
         return dict(NO_STORE), HTTPStatus.SERVICE_UNAVAILABLE, {"error": "upload keys can't be issued right now"}

@@ -352,7 +352,11 @@ uploads:
 ```
 
 The writer's keys: `HYDROWF_S3_WRITER_ACCESS_KEY` / `_SECRET_KEY` (hydrowf-deploy `local/s3-writer.sh`), or the
-pod's role on EKS. Both the keys and the copies come from it, never the bucket's admin key.
+pod's role on EKS. Both the keys and the copies come from it, never the bucket's admin key. Its policy pins `<sub>`
+to a UUID's shape (IAM's `*` spans `/`, so `users/*/data/*` would match a `data` folder inside any job output;
+with 36 `?`, `/data/` must begin at the key's 42nd character, out of every `runs/` key's reach while subs carry no
+`/` and job ids are UUIDs), so uploads need a token whose `sub` is a UUID, as Keycloak's user ids are: any other
+is `403` at both routes.
 
 ## Dismissing a job
 
@@ -470,9 +474,6 @@ Verified earlier through the Tethys portal, with the same manager code:
   stays until the uploads expiry rule comes (with `AbortIncompleteMultipartUpload` for parts left behind). Publishing
   copies at most 10 000 objects; a bigger Zarr store is a follow-up.
 - **An upload's STAC Item** from its `manifest.json` comes with the catalog (phase 4).
-- **The writer's policy overlaps a step named `data` or `uploads`.** IAM's `*` spans `/`, so
-  `users/*/data/*` also matches `users/<sub>/runs/<job>/data/…`: reserving those step names in hydrowf-core's
-  render (or a fixed segment for outputs) closes it.
 - **Publishing sends no memo key yet.** `produced_by` names the job step only; the key memoization will
   match on (the step's tool and inputs, `user-data.md` 8) comes with memoization.
 - **Groups and admins.** A caller sees only their own jobs; sharing with a Keycloak group, or an

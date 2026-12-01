@@ -111,6 +111,23 @@ def test_an_upload_prefix_that_would_widen_the_policy_is_refused(prefix):
         upload_policy(B, prefix)
 
 
+@pytest.mark.parametrize("owner", ["proto", "service-account-x", "0b9c6f7e1d2a4c3b9e8f7a6b5c4d3e2f",
+                                   "0b9c6f7e-1d2a-4c3b-9e8f-7a6b5c4d3e2f-x", "zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz"])
+def test_an_owner_that_isnt_a_uuid_can_neither_start_nor_publish(owner):
+    """The writer's policy pins users/<36 characters>/: any other sub couldn't be written for."""
+    sts = StubSTS()
+    u = uploads({f"users/{owner}/uploads/{UID}/a.txt": b"x"}, sts=sts, ids=(UID,))
+    for call in (lambda: u.start(owner), lambda: u.publish(owner, frozenset(), "t", UID, NAMED)):
+        with pytest.raises(Unpublishable) as err:
+            call()
+        assert err.value.status == 403 and "UUID" in str(err.value)
+    assert sts.calls == [] and u.s3.calls == [] and u.publisher.sent == []
+
+
+def test_an_upper_case_uuid_owner_is_one():
+    assert uploads(ids=(UID,)).start(ME.upper())["prefix"] == f"users/{ME.upper()}/uploads/{UID}/"
+
+
 def test_an_sts_failure_is_issuer_unavailable():
     with pytest.raises(IssuerUnavailable):
         uploads(sts=StubSTS(error=denied("AssumeRole")), ids=(UID,)).start(ME)
@@ -390,6 +407,15 @@ def test_a_service_without_uploads_answers_404(http):
     client.app.state.api.manager.uploads = None
     assert client.post("/ogc/data/uploads", headers=auth(sub=ME)).status_code == 404
     assert client.post(f"/ogc/data/uploads/{UID}/publish", json=NAMED, headers=auth(sub=ME)).status_code == 404
+
+
+def test_a_non_uuid_sub_gets_a_403_on_the_route_and_no_store(http):
+    client, _ = http
+    response = client.post("/ogc/data/uploads", headers=auth(sub="not-a-uuid"))
+    assert response.status_code == 403 and response.headers["Cache-Control"] == "no-store"
+    assert "UUID" in response.json()["error"]
+    publish = client.post(f"/ogc/data/uploads/{UID}/publish", json=NAMED, headers=auth(sub="not-a-uuid"))
+    assert publish.status_code == 403 and "UUID" in publish.json()["error"]
 
 
 def test_an_sts_failure_on_the_route_is_a_503_and_no_store(http):

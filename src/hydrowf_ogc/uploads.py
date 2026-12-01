@@ -51,6 +51,9 @@ from hydrowf_ogc.registry import LEGO
 
 LOGGER = logging.getLogger(__name__)
 UPLOAD_ID = re.compile(r"[0-9a-f]{32}")
+# Keycloak's user ids. The writer's policy pins this segment's length (users/????????-????-…/data/*), since
+# IAM's * spans /: a sub of any other shape can't be written for, so it is refused here, clearly.
+UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 UPLOAD_FIELDS = {"id", "version", "title", "description", "type", "visibility", "extent", "file", "for"}
 MAX_OBJECTS = 10_000                       # objects one publish copies (a Zarr store of more: a follow-up)
 TOOL_AUTHORS = "tool-authors"              # the Keycloak group that publishes platform data
@@ -71,9 +74,16 @@ class Uploads:
     def prefix(owner: str, upload_id: str) -> str:
         return f"users/{owner}/uploads/{upload_id}/"
 
+    @staticmethod
+    def _check_owner(owner: str) -> None:
+        # Unpublishable at start too: it is the status-carrying refusal both upload routes already answer with
+        if not UUID.fullmatch(owner):
+            raise Unpublishable(403, "uploads need a Keycloak user id (a UUID) as the token's sub")
+
     def start(self, owner: str) -> dict:
-        """A new upload of `owner`'s and keys that may write only it. IssuerUnavailable when STS can't
-        be reached or refuses."""
+        """A new upload of `owner`'s and keys that may write only it. Unpublishable (403) for an owner that
+        isn't a UUID; IssuerUnavailable when STS can't be reached or refuses."""
+        self._check_owner(owner)
         upload_id = self._new_id()
         prefix = self.prefix(owner, upload_id)
         issued = self.vendor.issue_policy(upload_policy(self.bucket, prefix), session=f"upload-{upload_id}")
@@ -89,6 +99,7 @@ class Uploads:
         The copy is removed only when the registry certainly stored nothing (a 4xx). After a 502 or 503, or
         an error nobody expected, the registry may have stored the lego with its answer lost: removing the
         copy would leave an immutable id@version naming nothing, so the copy is kept and its keys logged."""
+        self._check_owner(owner)
         if not UPLOAD_ID.fullmatch(upload_id):
             raise Unpublishable(404, f"no upload {upload_id}")
         lego, file = self._lego_for(owner, groups, request)
