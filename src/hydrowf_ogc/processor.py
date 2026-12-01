@@ -6,12 +6,12 @@ submits to Argo), so `execute` is never called; the same split as 52North's Kube
 pygeoapi config:
 
     resources:
-      ngiab-simulation:
+      hydrowf:ngiab-simulation:
         type: process
         processor:
           name: hydrowf_ogc.processor.PipelineProcessor
           registry: registry/legos.yaml
-          pipeline: {id: ngiab-simulation, version: 0.1.0}
+          pipeline: {id: hydrowf/ngiab-simulation, version: 0.1.0}
 
 With the processes coming from hydrowf-registry instead (ArgoManager, HYDROWF_REGISTRY_URL), the manager
 builds each one with PipelineProcessor.from_legos.

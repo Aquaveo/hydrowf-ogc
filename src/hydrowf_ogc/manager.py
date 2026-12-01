@@ -62,7 +62,7 @@ from hydrowf_core.adapters.argo import (FILE_TYPES, MAX_KEEP_DAYS, BadInputs, Re
                                         latest_datatypes, output_formats, render)
 from hydrowf_core.adapters.argo_runtime import ArgoRuntime, RunStatus
 from hydrowf_core.models import Pipeline
-from hydrowf_core.models.lego import DatatypeLego, Lego, Port, StacStorage
+from hydrowf_core.models.lego import DatatypeLego, Lego, Port, StacStorage, ogc_id
 from hydrowf_ogc import caller, stac
 from hydrowf_ogc.credentials import Vendor, policy_fits, vendor_from
 from hydrowf_ogc.downloads import Presigner, TooLarge, clean_key, presigner_from, split_s3_url
@@ -148,7 +148,7 @@ def job_dict(run: RunStatus) -> dict:
     return {
         "type": "process",
         "identifier": run.name,
-        "process_id": run.pipeline,
+        "process_id": ogc_id(run.pipeline),        # hydrowf:ngiab-simulation (a run from before namespaces: its name)
         "status": STATUS.get(run.phase, JobStatus.accepted).value,   # "" = not picked up yet
         "message": run.message,
         "progress": get_progress(run.progress, succeeded=run.phase == "Succeeded"),
@@ -502,7 +502,7 @@ class ArgoManager(BaseManager):
             except RegistryError as err:            # never read yet: results still answer, without Items
                 LOGGER.warning("no registry for %s@%s: %s", pipeline_id, version, err)
                 return None
-            pipeline = snapshot.processes.get(f"{pipeline_id}@{version}")
+            pipeline = snapshot.processes.get(f"{ogc_id(pipeline_id)}@{version}")
             return (pipeline, snapshot.legos) if pipeline else None
         for process_id, conf in self.processes.items():   # the config's resources: build only the match
             ref = (conf.get("processor") or {}).get("pipeline") or {}

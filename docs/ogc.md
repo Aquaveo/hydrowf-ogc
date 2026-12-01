@@ -82,7 +82,10 @@ runs with.
 
 With `connection.registry: {url, ttl}` in the manager config (or `HYDROWF_REGISTRY_URL`), the processes
 are hydrowf-registry's public pipelines ([registry.py](../src/hydrowf_ogc/registry.py)): each
-version as `<id>@<version>` (e.g. `ngiab-simulation@0.1.0`) and `<id>` as its latest version. The service
+version as `<ns>:<name>@<version>` (e.g. `hydrowf:ngiab-simulation@0.2.0`) and `<ns>:<name>` as its latest
+version. A lego id is `<namespace>/<name>` (hydrowf-core design `namespaces.md`); a process id is one URL
+path segment, so it writes the `/` as `:` (core's `ogc_id`, and `lego_id_of` back). A job's `process_id`
+is written the same way; a job from before namespaces keeps its pipeline's bare name. The service
 reads `GET /legos` once per `ttl` seconds (default 60). A lego that doesn't validate with this
 hydrowf-core, or a pipeline whose tools aren't public, is left out and logged. If the registry can't be
 reached, the last list is served; before any, the list is empty, and the registry is tried again at

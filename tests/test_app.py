@@ -75,7 +75,7 @@ def bearer(sub=ME, **claims):
 
 
 @pytest.mark.parametrize("path", ["/ogc", "/ogc/conformance", "/ogc/openapi", "/ogc/processes",
-                                  "/ogc/processes/ngiab-simulation"])
+                                  "/ogc/processes/hydrowf:ngiab-simulation"])
 def test_the_catalogue_is_open(client, path):
     assert client.get(path).status_code == 200
 
@@ -90,7 +90,7 @@ def test_links_are_under_the_server_url(client):
     ("GET", "/ogc/jobs/job-done"),
     ("GET", "/ogc/jobs/job-done/results"),
     ("DELETE", "/ogc/jobs/job-done"),
-    ("POST", "/ogc/processes/ngiab-simulation/execution"),
+    ("POST", "/ogc/processes/hydrowf:ngiab-simulation/execution"),
 ])
 def test_jobs_need_a_token(client, runtime, method, path):
     response = client.request(method, path, json={"inputs": INPUTS})
@@ -129,7 +129,7 @@ def test_without_an_issuer_jobs_are_closed(client):
 
 @pytest.mark.parametrize("method, path, allowed", [
     ("POST", "/ogc/processes", "GET"),
-    ("GET", "/ogc/processes/ngiab-simulation/execution", "POST"),
+    ("GET", "/ogc/processes/hydrowf:ngiab-simulation/execution", "POST"),
     ("PUT", "/ogc/jobs/job-done", "DELETE"),
 ])
 def test_routes_refuse_methods_they_do_not_take(client, method, path, allowed):
@@ -154,7 +154,7 @@ def test_someone_elses_job_is_not_found(client, runtime):
 
 
 def test_a_job_runs_as_the_tokens_owner(client, runtime):
-    response = client.post("/ogc/processes/ngiab-simulation/execution", json={"inputs": INPUTS},
+    response = client.post("/ogc/processes/hydrowf:ngiab-simulation/execution", json={"inputs": INPUTS},
                            headers={**bearer(), "Prefer": "respond-async"})
     assert response.status_code == 201, response.text
     [workflow] = runtime.submitted
@@ -209,7 +209,7 @@ def asgi(app, method, path, headers, receive):
     return next(m["status"] for m in sent if m["type"] == "http.response.start")
 
 
-EXECUTE = "/ogc/processes/ngiab-simulation/execution"
+EXECUTE = "/ogc/processes/hydrowf:ngiab-simulation/execution"
 
 
 def test_an_anonymous_caller_is_refused_before_its_body_is_read(client):
@@ -234,27 +234,27 @@ def test_reading_stops_once_the_body_passes_max_body(client):
 
 
 def test_a_body_over_max_body_is_refused(client, runtime):
-    response = client.post("/ogc/processes/ngiab-simulation/execution", content=b"x" * (service.MAX_BODY + 1),
+    response = client.post("/ogc/processes/hydrowf:ngiab-simulation/execution", content=b"x" * (service.MAX_BODY + 1),
                            headers={**bearer(), "Content-Type": "application/json"})
     assert response.status_code == 413 and runtime.submitted == []
 
 
 def test_a_chunked_body_is_read(client, runtime):           # no Content-Length: counted as it streams
     body = json.dumps({"inputs": INPUTS}).encode()
-    response = client.post("/ogc/processes/ngiab-simulation/execution", content=iter([body[:10], body[10:]]),
+    response = client.post("/ogc/processes/hydrowf:ngiab-simulation/execution", content=iter([body[:10], body[10:]]),
                            headers={**bearer(), "Prefer": "respond-async", "Content-Type": "application/json"})
     assert response.status_code == 201 and len(runtime.submitted) == 1
 
 
 def test_a_chunked_body_over_max_body_is_refused(client, runtime):
     chunks = (b"x" * 65536 for _ in range(service.MAX_BODY // 65536 + 1))
-    response = client.post("/ogc/processes/ngiab-simulation/execution", content=chunks, headers=bearer())
+    response = client.post("/ogc/processes/hydrowf:ngiab-simulation/execution", content=chunks, headers=bearer())
     assert response.status_code == 413 and runtime.submitted == []
 
 
 def test_a_lying_content_length_is_not_trusted(client, runtime):
     chunks = (b"x" * 65536 for _ in range(service.MAX_BODY // 65536 + 1))      # declares 10 bytes, sends more
-    response = client.post("/ogc/processes/ngiab-simulation/execution", content=chunks,
+    response = client.post("/ogc/processes/hydrowf:ngiab-simulation/execution", content=chunks,
                            headers={**bearer(), "Content-Length": "10"})
     assert response.status_code == 413 and runtime.submitted == []
 

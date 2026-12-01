@@ -29,7 +29,8 @@ REPO = Path(__file__).parents[1]
 CONFIG = REPO / "pygeoapi-config.yml"
 SHIPPED = [{**lego.model_dump(mode="json"), "visibility": "public"}
            for lego in LEGOS.validate_python(yaml.safe_load((REPO / "registry" / "legos.yaml").read_text()))]
-SIM = "ngiab-simulation"
+SIM_ID = "hydrowf/ngiab-simulation"      # the lego
+SIM = "hydrowf:ngiab-simulation"         # its process id (one URL path segment)
 NEW = "9.0.0"                          # a version the shipped registry doesn't have: what a test publishes
 
 
@@ -74,7 +75,7 @@ def remote(fake, ttl=60, clock=None):
 
 
 def test_every_public_pipeline_version_is_a_process_and_its_id_the_latest():
-    fake = FakeRegistry(SHIPPED + [body(SIM, "0.2.0"), body(SIM, "0.10.0")])
+    fake = FakeRegistry(SHIPPED + [body(SIM_ID, "0.2.0"), body(SIM_ID, "0.10.0")])
     processes = remote(fake).processes()
     assert {f"{SIM}@0.1.0", f"{SIM}@0.2.0", f"{SIM}@0.10.0", SIM} <= set(processes)
     assert processes[SIM].version == "0.10.0"                  # SemVer order, not text order
@@ -84,7 +85,7 @@ def test_a_snapshot_is_kept_for_ttl_seconds():
     fake, clock = FakeRegistry(), Clock()
     registry = remote(fake, ttl=60, clock=clock)
     registry.processes()
-    fake.bodies.append(body(SIM, NEW))
+    fake.bodies.append(body(SIM_ID, NEW))
     clock.now = 59
     assert f"{SIM}@{NEW}" not in registry.processes() and fake.calls == 1
     clock.now = 60
@@ -110,16 +111,16 @@ def test_never_read_and_unreachable_is_an_error():
 
 
 def test_a_lego_that_does_not_validate_here_is_left_out_alone():
-    broken = {**body(SIM, NEW), "unknown_field": 1}           # e.g. written by a newer hydrowf-core
+    broken = {**body(SIM_ID, NEW), "unknown_field": 1}           # e.g. written by a newer hydrowf-core
     processes = remote(FakeRegistry(SHIPPED + [broken])).processes()
-    assert f"{SIM}@{NEW}" not in processes and f"{SIM}@{latest(SIM)}" in processes
+    assert f"{SIM}@{NEW}" not in processes and f"{SIM}@{latest(SIM_ID)}" in processes
 
 
 def test_a_pipeline_whose_tool_is_not_public_is_left_out():
-    orphan = body(SIM, NEW)
-    orphan["steps"] = [{**step, "tool": {"id": "private-tool", "version": "1.0.0"}} for step in orphan["steps"]]
+    orphan = body(SIM_ID, NEW)
+    orphan["steps"] = [{**step, "tool": {"id": "hydrowf/private-tool", "version": "1.0.0"}} for step in orphan["steps"]]
     processes = remote(FakeRegistry(SHIPPED + [orphan])).processes()
-    assert f"{SIM}@{NEW}" not in processes and processes[SIM].version == latest(SIM)
+    assert f"{SIM}@{NEW}" not in processes and processes[SIM].version == latest(SIM_ID)
 
 
 @pytest.mark.parametrize("section, message", [
@@ -179,7 +180,7 @@ def test_a_versioned_process_describes_itself_by_its_own_id(client):
 
 
 def test_a_pipeline_published_to_the_registry_becomes_runnable(client, fake, runtime):
-    fake.bodies.append(body(SIM, NEW))
+    fake.bodies.append(body(SIM_ID, NEW))
     response = client.post(f"/ogc/processes/{SIM}/execution", json={"inputs": INPUTS},
                            headers={"Authorization": f"Bearer {token()}", "Prefer": "respond-async"})
     assert response.status_code == 201, response.text
@@ -202,13 +203,13 @@ def test_an_unreachable_registry_lists_nothing_instead_of_failing(client, fake):
 
 
 def test_only_public_legos_are_used_whatever_the_registry_answers():
-    private_tool = {**body("ngiab-run", "9.0.0"), "visibility": "owner"}
-    uses_it = body(SIM, "0.4.0")
-    uses_it["steps"] = [{**st, "tool": {"id": "ngiab-run", "version": "9.0.0"}} if st["tool"]["id"] == "ngiab-run"
-                        else st for st in uses_it["steps"]]
-    private_pipeline = {**body(SIM, "0.5.0"), "visibility": "group"}
+    private_tool = {**body("hydrowf/ngiab-run", "9.0.0"), "visibility": "owner"}
+    uses_it = body(SIM_ID, "0.4.0")
+    uses_it["steps"] = [{**st, "tool": {"id": "hydrowf/ngiab-run", "version": "9.0.0"}}
+                        if st["tool"]["id"] == "hydrowf/ngiab-run" else st for st in uses_it["steps"]]
+    private_pipeline = {**body(SIM_ID, "0.5.0"), "visibility": "group"}
     snapshot = remote(FakeRegistry(SHIPPED + [private_tool, uses_it, private_pipeline])).snapshot()
-    assert ("ngiab-run", "9.0.0") not in {(x.id, x.version) for x in snapshot.legos}
+    assert ("hydrowf/ngiab-run", "9.0.0") not in {(x.id, x.version) for x in snapshot.legos}
     assert f"{SIM}@0.4.0" not in snapshot.processes and f"{SIM}@0.5.0" not in snapshot.processes
 
 
@@ -295,7 +296,7 @@ def test_the_mapping_reads_ids_and_pipelines_from_one_snapshot(client):
 
 
 def test_a_versioned_process_runs_that_version(client, fake, runtime):
-    fake.bodies.append(body(SIM, "0.2.0"))
+    fake.bodies.append(body(SIM_ID, "0.2.0"))
     response = client.post(f"/ogc/processes/{SIM}@0.1.0/execution", json={"inputs": INPUTS},
                            headers={"Authorization": f"Bearer {token()}", "Prefer": "respond-async"})
     assert response.status_code == 201, response.text
@@ -317,7 +318,7 @@ def test_results_find_an_outputs_data_lego_in_the_registry():
     with caller.acting_as(ME):
         results = registry_manager(FakeRegistry()).get_job_result("job-done")[1]
     # a run from before formats: its output's data lego at the latest version
-    assert results["cng"]["item"]["properties"]["hydrowf:data"] == f"ngen-cng@{latest('ngen-cng')}"
+    assert results["cng"]["item"]["properties"]["hydrowf:data"] == f"hydrowf/ngen-cng@{latest('hydrowf/ngen-cng')}"
 
 
 def test_results_answer_without_items_while_the_registry_was_never_read():

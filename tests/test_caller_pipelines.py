@@ -13,19 +13,20 @@ from pygeoapi.openapi import get_oas
 from starlette.testclient import TestClient
 from test_app import AUDIENCE, ISSUER, URL, StubKeys, token
 from test_manager import INPUTS, ME, SOMEONE, FakeRuntime
-from test_registry_processes import CONFIG, REPO, SHIPPED, SIM, Clock, body, server  # noqa: F401
+from test_registry_processes import CONFIG, REPO, SHIPPED, SIM, SIM_ID, Clock, body, server  # noqa: F401
 
 from hydrowf_core.auth import BearerAuth
 from hydrowf_ogc import app as service, caller
 from hydrowf_ogc import registry as registry_module
 from hydrowf_ogc.registry import RETRY_AFTER, RegistryError, RemoteRegistry, fetch_legos
 
-MINE = "my-flow"
+MINE_ID = "alice/my-flow"               # the caller's own pipeline
+MINE = "alice:my-flow"                  # its process id
 
 
-def private(owner=ME, id=MINE, version="0.1.0"):
+def private(owner=ME, id=MINE_ID, version="0.1.0"):
     """A pipeline published with owner visibility: the simulation's steps under the caller's own id."""
-    return {**body(SIM), "id": id, "version": version, "visibility": "owner", "owner": owner}
+    return {**body(SIM_ID), "id": id, "version": version, "visibility": "owner", "owner": owner}
 
 
 class TokenRegistry:
@@ -82,7 +83,7 @@ def test_a_callers_view_follows_the_public_snapshot_without_waiting_for_their_ow
     registry.processes()                                                 # public read at 0
     clock.now = 30
     registry.processes(ME, token())                                      # own legos read at 30, due at 90
-    fake.public.append(body(SIM, "9.0.0"))
+    fake.public.append(body(SIM_ID, "9.0.0"))
     clock.now = 60                                                       # the public snapshot is due
     seen = registry.processes(ME, token())
     assert seen[SIM].version == "9.0.0" and MINE in seen
@@ -180,8 +181,8 @@ def test_a_malformed_lego_is_left_out_alone_in_both_views(bad):
     broken = {**private(), **bad}
     public = remote(lambda url, token=None: copy.deepcopy(SHIPPED) + [{**broken, "visibility": "public"}])
     assert SIM in public.processes()
-    registry = remote(TokenRegistry(own={ME: [broken, private(id="other-flow")]}))
-    assert "other-flow" in registry.processes(ME, token())
+    registry = remote(TokenRegistry(own={ME: [broken, private(id="alice/other-flow")]}))
+    assert "alice:other-flow" in registry.processes(ME, token())
 
 
 def test_one_read_refreshes_a_callers_view_while_their_other_requests_get_the_current_one():
@@ -266,7 +267,8 @@ def test_the_caller_runs_their_own_pipeline(client, runtime):
     assert response.status_code == 201, response.text
     [workflow] = runtime.submitted
     labels = workflow["metadata"]["labels"]
-    assert (labels["hydrowf/pipeline"], labels["hydrowf/version"], labels["hydrowf/owner"]) == (MINE, "0.1.0", ME)
+    assert (labels["hydrowf/namespace"], labels["hydrowf/pipeline"], labels["hydrowf/version"],
+            labels["hydrowf/owner"]) == ("alice", "my-flow", "0.1.0", ME)
 
 
 def test_nobody_else_runs_it(client, runtime):

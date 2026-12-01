@@ -54,36 +54,36 @@ metadata:
     name: hydrowf developers
 
 resources:
-  ngiab-simulation:
+  hydrowf:ngiab-simulation:
     type: process
     processor:
       name: hydrowf_ogc.processor.PipelineProcessor
       registry: ${HYDROWF_REGISTRY:-registry/legos.yaml}   # relative to the working directory
-      pipeline: {id: ngiab-simulation, version: 0.2.0}
-  ngiab-calibration:
+      pipeline: {id: hydrowf/ngiab-simulation, version: 0.2.0}
+  hydrowf:ngiab-calibration:
     type: process
     processor:
       name: hydrowf_ogc.processor.PipelineProcessor
       registry: ${HYDROWF_REGISTRY:-registry/legos.yaml}
-      pipeline: {id: ngiab-calibration, version: 0.2.0}
-  ngiab-rerun:
+      pipeline: {id: hydrowf/ngiab-calibration, version: 0.2.0}
+  hydrowf:ngiab-rerun:
     type: process
     processor:
       name: hydrowf_ogc.processor.PipelineProcessor
       registry: ${HYDROWF_REGISTRY:-registry/legos.yaml}
-      pipeline: {id: ngiab-rerun, version: 0.1.0}
+      pipeline: {id: hydrowf/ngiab-rerun, version: 0.1.0}
   # The TEEHR pipelines read a step's output in place, with keys from the step-key vendor: they run only
   # with `credentials.steps` in the manager's connection (docs/ogc.md, "Steps that read in place");
   # without it, every execution is refused (400)
-  ngiab-evaluation:
+  hydrowf:ngiab-evaluation:
     type: process
     processor:
       name: hydrowf_ogc.processor.PipelineProcessor
       registry: ${HYDROWF_REGISTRY:-registry/legos.yaml}
-      pipeline: {id: ngiab-evaluation, version: 0.2.0}
-  teehr-evaluation:
+      pipeline: {id: hydrowf/ngiab-evaluation, version: 0.2.0}
+  hydrowf:teehr-evaluation:
     type: process
     processor:
       name: hydrowf_ogc.processor.PipelineProcessor
       registry: ${HYDROWF_REGISTRY:-registry/legos.yaml}
-      pipeline: {id: teehr-evaluation, version: 0.2.0}
+      pipeline: {id: hydrowf/teehr-evaluation, version: 0.2.0}

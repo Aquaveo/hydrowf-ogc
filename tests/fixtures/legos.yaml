@@ -1,30 +1,30 @@
 # Registry entries from different domains; none needs platform code.
 
 - kind: datatype
-  id: nwm-retrospective-forcing
+  id: hydrowf/nwm-retrospective-forcing
   version: 1.0.0
   title: NWM retrospective forcings (Zarr)
   visibility: public
   storage: {driver: external, format: zarr}
 
 - kind: data
-  id: nwm-retrospective-3.0-forcing
+  id: hydrowf/nwm-retrospective-3.0-forcing
   version: 1.0.0
   title: NWM 3.0 retrospective forcings (AWS open data)
   visibility: public
-  type: {id: nwm-retrospective-forcing, version: 1.0.0}
+  type: {id: hydrowf/nwm-retrospective-forcing, version: 1.0.0}
   url: s3://noaa-nwm-retrospective-3-0-pds/CONUS/zarr/forcing/
 
 - kind: data
-  id: hydrofabric-v2.2
+  id: hydrowf/hydrofabric-v2.2
   version: 1.0.0
   title: Hydrofabric v2.2 (icefabric)
   visibility: public
-  type: {id: hydrofabric, version: 1.0.0}
+  type: {id: hydrowf/hydrofabric, version: 1.0.0}
   tables: {network: hydrofabric_v2.2.network}
 
 - kind: datatype
-  id: hydrofabric
+  id: hydrowf/hydrofabric
   version: 1.0.0
   title: Hydrofabric (icefabric schemas)
   visibility: public
@@ -37,7 +37,7 @@
         sort: [id]
 
 - kind: datatype
-  id: teehr.secondary-timeseries
+  id: hydrowf/teehr.secondary-timeseries
   version: 1.0.0
   title: Model time series (TEEHR schema)
   storage:
@@ -55,7 +55,7 @@
         sort: [location_id, value_time]
 
 - kind: datatype
-  id: fim.depth-grids
+  id: hydrowf/fim.depth-grids
   version: 1.0.0
   title: Flood depth grids
   storage:
@@ -65,40 +65,40 @@
     properties: {datetime: run.end, "proj:epsg": manifest.crs}
 
 - kind: tool
-  id: hydrofabric-subset
+  id: hydrowf/hydrofabric-subset
   version: 0.1.0
   title: Hydrofabric subset (upstream of a gage)
   image: ghcr.io/example/hydrofabric-subset:0.1.0
   command: [hydrofabric-subset]
   args: [--id, "{outlet}", --out, "{workdir}/region.gpkg"]
   inputs:
-    - {name: hydrofabric, type: dataset, data: hydrofabric}
+    - {name: hydrofabric, type: dataset, data: hydrowf/hydrofabric}
     - {name: outlet, type: string, description: "gage-… or cat-…"}
   outputs:
-    - {name: region, type: file, data: hydrofabric-gpkg, path: region.gpkg}
+    - {name: region, type: file, data: hydrowf/hydrofabric-gpkg, path: region.gpkg}
   runs_on: [argo]
 
 - kind: datatype
-  id: hydrofabric-gpkg
+  id: hydrowf/hydrofabric-gpkg
   version: 1.0.0
   title: Hydrofabric as a GeoPackage (ngen layout)
   storage: {driver: stac, format: other}
 
 - kind: datatype
-  id: hydrofabric-graph
+  id: hydrowf/hydrofabric-graph
   version: 1.0.0
   title: Hydrofabric network graph (igraph pickle)
   storage: {driver: stac, format: other}
 
 - kind: datatype
-  id: ngen-run
+  id: hydrowf/ngen-run
   version: 1.0.0
   title: NGIAB run folder
   storage: {driver: stac, format: other}
 
 # From hydrowf-tools nextgen/ngiab-preprocess/ngiab-preprocess.cwl (the spec it was copied from).
 - kind: tool
-  id: ngiab-preprocess
+  id: hydrowf/ngiab-preprocess
   version: 4.9.5
   title: NGIAB data preprocess
   image: hydrowf/ngiab-preprocess:4.9.5.dev2-02c4145
@@ -140,32 +140,32 @@
     - {name: nwm_gw, type: boolean, default: false}
     - {name: precip_max_gap, type: int, default: 6}
     - {name: run_name, type: string, default: ngen-run}
-    - {name: hydrofabric, type: file, data: hydrofabric-gpkg,
+    - {name: hydrofabric, type: file, data: hydrowf/hydrofabric-gpkg,
        path: .ngiab/hydrofabric/v2.2/conus_nextgen.gpkg}
-    - {name: hydrofabric_graph, type: file, data: hydrofabric-graph, optional: true,
+    - {name: hydrofabric_graph, type: file, data: hydrowf/hydrofabric-graph, optional: true,
        path: .ngiab/hydrofabric/v2.2/conus_igraph_network.gpickle}
   outputs:
-    - {name: ngen_run, type: directory, data: ngen-run, path: "{run_name}"}
+    - {name: ngen_run, type: directory, data: hydrowf/ngen-run, path: "{run_name}"}
   cpu: 4
   ram_mb: 16384
 
 # From hydrowf-tools nextgen/ngiab-run/ngiab-run.cwl. No command: the image's ENTRYPOINT
 # (/ngen/HelloNGEN.sh) takes <run dir> auto <procs> local.
 - kind: tool
-  id: ngiab-run
+  id: hydrowf/ngiab-run
   version: 2.1.0
   title: NextGen run (NGIAB)
   image: awiciroh/ciroh-ngen-image@sha256:d5ee1a6c15c025f9be2f9ce140dd9cdc2e933bc30f531a41f180d45b15c8ab17
   args: ["{ngen_run}", auto, "{cpu}", local]
   inputs:
-    - {name: ngen_run, type: directory, data: ngen-run, path: ngen-run}
+    - {name: ngen_run, type: directory, data: hydrowf/ngen-run, path: ngen-run}
   outputs:
-    - {name: ngen_run, type: directory, data: ngen-run, path: ngen-run}   # same folder, outputs/ filled in
+    - {name: ngen_run, type: directory, data: hydrowf/ngen-run, path: ngen-run}   # same folder, outputs/ filled in
   cpu: 4
   ram_mb: 2048
 
 - kind: datatype
-  id: ngen-cng
+  id: hydrowf/ngen-cng
   version: 1.0.0
   title: NGIAB run as cloud-native files (Parquet, Zarr, COG, manifest.json)
   storage: {driver: stac, format: other}
@@ -174,7 +174,7 @@
 # `command` repeats its ENTRYPOINT: Argo's emissary asks the registry otherwise, and a registry
 # can't describe a local image (hydrowf-ogc docs/argo-findings.md).
 - kind: tool
-  id: ngiab-to-cng
+  id: hydrowf/ngiab-to-cng
   version: 0.1.0
   title: NGIAB run to cloud-native files
   image: hydrowf/ngiab-to-cng:0.1.0
@@ -188,15 +188,15 @@
     - --configuration-name
     - "{configuration_name}"
   inputs:
-    - {name: ngen_run, type: directory, data: ngen-run, path: ngen-run}
+    - {name: ngen_run, type: directory, data: hydrowf/ngen-run, path: ngen-run}
     - {name: configuration_name, type: string, default: ngiab, description: TEEHR configuration name}
   outputs:
-    - {name: cng, type: directory, data: ngen-cng, path: ngen-run_cng}
+    - {name: cng, type: directory, data: hydrowf/ngen-cng, path: ngen-run_cng}
   cpu: 1
   ram_mb: 2048
 
 - kind: pipeline
-  id: ngiab-prepare
+  id: hydrowf/ngiab-prepare
   version: 0.1.0
   title: Subset the hydrofabric, then preprocess
   inputs:
@@ -205,12 +205,12 @@
     - {name: end, type: string}
   steps:
     - name: subset
-      tool: {id: hydrofabric-subset, version: 0.1.0}
+      tool: {id: hydrowf/hydrofabric-subset, version: 0.1.0}
       inputs:
-        hydrofabric: {data: {id: hydrofabric-v2.2, version: 1.0.0}}
+        hydrofabric: {data: {id: hydrowf/hydrofabric-v2.2, version: 1.0.0}}
         outlet: {input: outlet}
     - name: preprocess
-      tool: {id: ngiab-preprocess, version: 4.9.5}
+      tool: {id: hydrowf/ngiab-preprocess, version: 4.9.5}
       inputs:
         hydrofabric: {step: subset, output: region}
         feature: {input: outlet}
@@ -221,20 +221,20 @@
     run: {step: preprocess, output: ngen_run}
 
 - kind: pipeline
-  id: ngiab-simulation
+  id: hydrowf/ngiab-simulation
   version: 0.1.0
   title: Preprocess, run NextGen, convert to cloud-native files
   inputs:
     - {name: feature, type: string}
     - {name: start_date, type: string}
     - {name: end_date, type: string}
-    - {name: hydrofabric, type: file, data: hydrofabric-gpkg}
-    - {name: hydrofabric_graph, type: file, data: hydrofabric-graph, optional: true,
+    - {name: hydrofabric, type: file, data: hydrowf/hydrofabric-gpkg}
+    - {name: hydrofabric_graph, type: file, data: hydrowf/hydrofabric-graph, optional: true,
        description: "without it, the preprocessor builds the graph from the gpkg"}
     - {name: configuration_name, type: string, default: ngiab_cfe_default}
   steps:
     - name: preprocess
-      tool: {id: ngiab-preprocess, version: 4.9.5}
+      tool: {id: hydrowf/ngiab-preprocess, version: 4.9.5}
       inputs:
         hydrofabric: {input: hydrofabric}
         hydrofabric_graph: {input: hydrofabric_graph}
@@ -242,11 +242,11 @@
         start_date: {input: start_date}
         end_date: {input: end_date}
     - name: run
-      tool: {id: ngiab-run, version: 2.1.0}
+      tool: {id: hydrowf/ngiab-run, version: 2.1.0}
       inputs:
         ngen_run: {step: preprocess, output: ngen_run}
     - name: to-cng
-      tool: {id: ngiab-to-cng, version: 0.1.0}
+      tool: {id: hydrowf/ngiab-to-cng, version: 0.1.0}
       inputs:
         ngen_run: {step: run, output: ngen_run}
         configuration_name: {input: configuration_name}

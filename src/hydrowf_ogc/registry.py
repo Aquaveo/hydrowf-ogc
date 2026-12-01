@@ -47,7 +47,7 @@ import yaml
 from pydantic import TypeAdapter, ValidationError
 
 from hydrowf_core.models import LEGOS, Pipeline
-from hydrowf_core.models.lego import Lego, Visibility
+from hydrowf_core.models.lego import Lego, Visibility, ogc_id
 from hydrowf_core.registry import check
 from hydrowf_core.registry.validate import check_pipeline
 from hydrowf_ogc import caller
@@ -120,8 +120,8 @@ def usable_legos(bodies: object, owner: str | None = None) -> list[Lego]:
 
 
 def processes_of(pipelines: list[Pipeline], by_key: Mapping[tuple[str, str], Lego]) -> dict[str, Pipeline]:
-    """Process id -> pipeline for the pipelines whose tools and data are in `by_key`: `<id>@<version>` for
-    each version, and `<id>` for the latest."""
+    """Process id -> pipeline for the pipelines whose tools and data are in `by_key`: `<ns>:<name>@<version>`
+    for each version, and `<ns>:<name>` for the latest (a process id is one URL path segment: core's ogc_id)."""
     usable = []
     for pipeline in pipelines:
         problems = check_pipeline(pipeline, by_key)
@@ -131,8 +131,8 @@ def processes_of(pipelines: list[Pipeline], by_key: Mapping[tuple[str, str], Leg
             usable.append(pipeline)
     processes: dict[str, Pipeline] = {}
     for pipeline in sorted(usable, key=lambda p: (p.id, version_key(p.version))):
-        processes[f"{pipeline.id}@{pipeline.version}"] = pipeline
-        processes[pipeline.id] = pipeline   # sorted oldest first: the last one written is the latest
+        processes[f"{ogc_id(pipeline.id)}@{pipeline.version}"] = pipeline
+        processes[ogc_id(pipeline.id)] = pipeline   # sorted oldest first: the last one written is the latest
     return processes
 
 
@@ -154,16 +154,16 @@ def own_legos(bodies: object, owner: str) -> list[Lego]:
 
 def combine(public: Snapshot, own: list[Lego]) -> Snapshot:
     """The public snapshot plus a caller's own legos. One id may have public and private versions (the
-    registry decides visibility per version), so each own id's `<id>` is its latest version of either."""
+    registry decides visibility per version), so each own id's `<ns>:<name>` is its latest version of either."""
     if not own:
         return public
     legos = public.legos + own
     by_key = {(lego.id, lego.version): lego for lego in legos}
     mine = processes_of([x for x in own if isinstance(x, Pipeline)], by_key)
-    processes = {**public.processes, **{key: p for key, p in mine.items() if key != p.id}}   # the versions
+    processes = {**public.processes, **{key: p for key, p in mine.items() if key != ogc_id(p.id)}}   # versions
     for pipeline_id in {p.id for p in mine.values()}:
         versions = [p for p in processes.values() if p.id == pipeline_id]
-        processes[pipeline_id] = max(versions, key=lambda p: version_key(p.version))
+        processes[ogc_id(pipeline_id)] = max(versions, key=lambda p: version_key(p.version))
     return Snapshot(legos, processes)
 
 
