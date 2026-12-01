@@ -69,6 +69,21 @@ def session_policy(bucket: str, keys: list[str]) -> dict:
     ]}
 
 
+def upload_policy(bucket: str, prefix: str) -> dict:
+    """Write access to one upload, `prefix` (ending in "/"): PutObject (multipart included), GetObject, and
+    aborting or listing its own multipart parts under it; ListBucket only under it. No DeleteObject, and no
+    other key: a published copy (data/, platform/) is out of reach (hydrowf-core design user-data.md 5, 10)."""
+    if not prefix.endswith("/") or "*" in prefix or "?" in prefix:
+        raise ValueError(f"an upload prefix ends in / and holds no policy wildcard: {prefix!r}")
+    return {"Version": "2012-10-17", "Statement": [
+        {"Effect": "Allow", "Action": ["s3:PutObject", "s3:GetObject", "s3:AbortMultipartUpload",
+                                       "s3:ListMultipartUploadParts"],
+         "Resource": [f"arn:aws:s3:::{bucket}/{prefix}*"]},
+        {"Effect": "Allow", "Action": ["s3:ListBucket"], "Resource": [f"arn:aws:s3:::{bucket}"],
+         "Condition": {"StringLike": {"s3:prefix": [f"{prefix}*"]}}},
+    ]}
+
+
 class Vendor:
     def __init__(self, sts, role_arn: str, duration: int = DURATION, region: str = "us-east-1",
                  endpoint: str | None = None):
@@ -79,15 +94,22 @@ class Vendor:
     def issue(self, bucket: str, keys: list[str], session: str, seconds: int | None = None) -> dict:
         """Keys that may read `keys` in `bucket` for `seconds` (default: `duration`). ValueError when the policy
         is over STS's size limit (too many outputs); IssuerUnavailable when STS can't be reached or refuses."""
+        if len(json.dumps(session_policy(bucket, keys), separators=(",", ":"))) > MAX_POLICY:
+            raise ValueError(f"{len(keys)} outputs need a session policy over {MAX_POLICY} characters")
+        return self.issue_policy(session_policy(bucket, keys), session, seconds)
+
+    def issue_policy(self, policy: dict, session: str, seconds: int | None = None) -> dict:
+        """Keys of this vendor's role narrowed by the session `policy`, for `seconds` (default: `duration`).
+        ValueError for a policy over STS's limit; IssuerUnavailable when STS can't be reached or refuses."""
         seconds = self.duration if seconds is None else seconds
         if not 900 <= seconds <= 3600:
             raise ValueError(f"{seconds} seconds is not 900 to 3600")
-        policy = json.dumps(session_policy(bucket, keys), separators=(",", ":"))
-        if len(policy) > MAX_POLICY:
-            raise ValueError(f"{len(keys)} outputs need a session policy over {MAX_POLICY} characters")
+        packed = json.dumps(policy, separators=(",", ":"))
+        if len(packed) > MAX_POLICY:
+            raise ValueError(f"a session policy over {MAX_POLICY} characters")
         try:
             found = self.sts.assume_role(RoleArn=self.role_arn, RoleSessionName=SESSION_NAME.sub("-", session)[:64],
-                                         Policy=policy, DurationSeconds=seconds)["Credentials"]
+                                         Policy=packed, DurationSeconds=seconds)["Credentials"]
         except (BotoCoreError, ClientError) as err:
             raise IssuerUnavailable(str(err)) from err
         return {"access_key_id": found["AccessKeyId"], "secret_access_key": found["SecretAccessKey"],
@@ -99,29 +121,43 @@ def vendor_from(section: object) -> Vendor | None:
     section that isn't one, at startup."""
     if section is None:
         return None
-    fields = {"role_arn", "sts_endpoint", "endpoint", "duration", "region", "steps"}
+    return vendor_of("credentials", section, {"role_arn", "sts_endpoint", "endpoint", "duration", "region", "steps"},
+                     "HYDROWF_S3_READER")
+
+
+def keys_from(env: str, what: str) -> dict:
+    """boto3 keyword arguments for the identity in <env>_ACCESS_KEY / <env>_SECRET_KEY (kind's RustFS user);
+    {} without them (EKS: the pod's role, boto3's default chain). Half a key fails at startup."""
+    access, secret = os.environ.get(f"{env}_ACCESS_KEY"), os.environ.get(f"{env}_SECRET_KEY")
+    if bool(access) != bool(secret):
+        raise ValueError(f"{what}: {env}_ACCESS_KEY and {env}_SECRET_KEY go together")
+    return {"aws_access_key_id": access, "aws_secret_access_key": secret} if access else {}
+
+
+def vendor_of(what: str, section: object, fields: set[str], env: str) -> Vendor:
+    """A Vendor for the config section `what` (its keys in `fields`), whose parent identity is <env>'s keys or
+    the pod's role. ValueError for a section that isn't one, at startup."""
     if not isinstance(section, dict) or not set(section) <= fields:
-        raise ValueError(f"credentials: {section!r} is not {{{', '.join(sorted(fields))}}}")
+        raise ValueError(f"{what}: {section!r} is not {{{', '.join(sorted(fields))}}}")
     for name in ("sts_endpoint", "endpoint", "region"):
         if section.get(name) is not None and not isinstance(section[name], str):
-            raise ValueError(f"credentials: {name} {section[name]!r} is not text")
+            raise ValueError(f"{what}: {name} {section[name]!r} is not text")
     role_arn = section.get("role_arn")
     if not isinstance(role_arn, str) or not role_arn.startswith("arn:"):
-        raise ValueError("credentials: role_arn is an ARN (RustFS takes any, e.g. arn:aws:iam::0:role/reader)")
+        raise ValueError(f"{what}: role_arn is an ARN (RustFS takes any, e.g. arn:aws:iam::0:role/x)")
     duration = section.get("duration", DURATION)
     if isinstance(duration, bool) or not isinstance(duration, int):
-        raise ValueError(f"credentials: duration {duration!r} is not a whole number of seconds")
-    keys = {}
-    access, secret = os.environ.get("HYDROWF_S3_READER_ACCESS_KEY"), os.environ.get("HYDROWF_S3_READER_SECRET_KEY")
-    if bool(access) != bool(secret):                              # half a key: fail here, not on every request
-        raise ValueError("credentials: HYDROWF_S3_READER_ACCESS_KEY and HYDROWF_S3_READER_SECRET_KEY go together")
-    if access:                                                    # kind: the read-only user; EKS: the pod's role
-        keys = {"aws_access_key_id": access, "aws_secret_access_key": secret}
-    # botocore logs whole responses at DEBUG, STS's keys included: never let it, whatever the service's level
-    botocore_log = logging.getLogger("botocore")
-    botocore_log.setLevel(max(botocore_log.getEffectiveLevel(), logging.INFO))
+        raise ValueError(f"{what}: duration {duration!r} is not a whole number of seconds")
+    keys = keys_from(env, what)
+    quiet_botocore()
     sts = boto3.session.Session().client(
         "sts", endpoint_url=os.environ.get("HYDROWF_STS_ENDPOINT") or section.get("sts_endpoint"),
         region_name=section.get("region") or "us-east-1",
         config=Config(connect_timeout=5, read_timeout=15, retries={"total_max_attempts": 2}), **keys)
     return Vendor(sts, role_arn, duration, section.get("region") or "us-east-1", section.get("endpoint"))
+
+
+def quiet_botocore() -> None:
+    """botocore logs whole responses at DEBUG, STS's keys included: never let it, whatever the service's level."""
+    botocore_log = logging.getLogger("botocore")
+    botocore_log.setLevel(max(botocore_log.getEffectiveLevel(), logging.INFO))

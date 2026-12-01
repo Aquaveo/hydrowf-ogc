@@ -302,6 +302,58 @@ with the client's secret in `HYDROWF_OGC_CLIENT_SECRET`. In Keycloak: a confiden
 with service accounts on, the realm role `produced-by-writer` in its service-account roles, and the
 `hydrowf-api` audience; hydrowf-registry runs with `HYDROWF_OGC_CLIENT_ID=hydrowf-ogc`.
 
+## Uploads
+
+A user puts their own data in their space and publishes it as a data lego of theirs
+([uploads.py](../src/hydrowf_ogc/uploads.py), hydrowf-core design `user-data.md` 5):
+
+1. `POST /ogc/data/uploads` (a bearer token): `201` with an `upload_id`, the `bucket`, the `prefix`
+   `users/<sub>/uploads/<upload id>/`, the S3 `endpoint` and `region`, and STS keys that may only put (multipart
+   too), get and list under that prefix, for 15 minutes; `Cache-Control: no-store` on every answer that
+   carries keys.
+2. The client writes there with any S3 client: one file, or many objects (a Zarr store, Parquet files).
+   Object names are plain keys (letters, digits, `-`, `_`, `.`, `/`; no empty, `.` or `..` part): publishing
+   refuses an upload holding any other name (`400`), since each name becomes part of a published key.
+3. `POST /ogc/data/uploads/{upload id}/publish` names the lego:
+
+   ```json
+   {"id": "alice/my-region", "version": "1.0.0", "title": "My region", "file": "region.gpkg",
+    "type": {"id": "hydrowf/hydrofabric-gpkg", "version": "1.0.0"}, "visibility": "public"}
+   ```
+
+   (`id`, `version`, `title`, `type`, and optionally `description`, `visibility`, `extent`, `file`, `for`;
+   anything else is `400`). The service sets the `location`, `users/<sub>/data/<ns>/<name>/<version>/<copy id>/`
+   plus `file` when given (one uploaded object; without it the lego is the whole folder), checks the lego with
+   hydrowf-core (`422` before anything is copied), copies the upload there server-side, publishes it to
+   hydrowf-registry with the caller's token, and deletes the upload: `201` and the stored lego.
+
+The copy is what makes publishing final: upload keys can't be revoked and still write for up to 15 minutes, and no key
+covers `data/` or `platform/`. An upload id that isn't the caller's (their prefix is empty) or an empty upload is
+`404`, and so, usually, is one already published: not when its removal failed (logged; the lego stands), when the
+client wrote to it again with keys still valid, or for two publishes at once, each of which then makes its own lego.
+A copy that fails is removed and the answer is `503`. A registry refusal (`4xx`) removes the copy and keeps the
+upload, so the client can fix the request and publish again (the refusals map as for publishing a kept output).
+After a `502` or `503` from the registry, or an unexpected error, the copy is kept and logged: the registry may
+have stored the lego with its answer lost, and its location must still name bytes (the design removed the copy
+here; a lego naming nothing can't be repaired, since versions are immutable). Publishing copies one object at a
+time within the request; Content-Type and metadata are kept (checked on kind, multipart copies too).
+
+**Platform data**: `"for": "platform"` publishes to `platform/<ns>/<name>/<version>/<copy id>/` instead, for callers
+whose token names the `tool-authors` group (`403` otherwise, before anything is read); the registry checks again.
+The upload itself is the same either way, so `for` is the publish request's (the design put it on the upload).
+
+Config, under `server.manager.connection` (with `registry` and `publish`: uploads are published):
+
+```yaml
+uploads:
+  role_arn: arn:aws:iam::0:role/hydrowf-writer   # the writer role (RustFS takes any ARN)
+  s3_endpoint: http://localhost:9000             # where this service lists and copies (or HYDROWF_S3_INTERNAL_ENDPOINT)
+  # sts_endpoint, endpoint (what clients write to; default: downloads' endpoint), duration, region
+```
+
+The writer's keys: `HYDROWF_S3_WRITER_ACCESS_KEY` / `_SECRET_KEY` (hydrowf-deploy `local/s3-writer.sh`), or the
+pod's role on EKS. Both the keys and the copies come from it, never the bucket's admin key.
+
 ## Dismissing a job
 
 `DELETE /ogc/jobs/{id}` answers 200 at once; the job goes away shortly after. A running job is
@@ -412,6 +464,15 @@ Verified earlier through the Tethys portal, with the same manager code:
 - **A kept output's key is an input only while its job exists.** Published, it is a data lego, an input by
   `{data: …}` for good; passing its `s3://` key once its job is gone, and deleting it, come next
   (hydrowf-core design `user-data.md` 6.4, 6.5).
+- **A copy kept after an unknown registry answer** stays in `data/` if the registry stored nothing; it is
+  logged with its prefix for an operator (a sweep against the registry is a follow-up).
+- **Uploads: no quota or expiry yet.** An upload is not counted against a quota (phase 3d), and one never published
+  stays until the uploads expiry rule comes (with `AbortIncompleteMultipartUpload` for parts left behind). Publishing
+  copies at most 10 000 objects; a bigger Zarr store is a follow-up.
+- **An upload's STAC Item** from its `manifest.json` comes with the catalog (phase 4).
+- **The writer's policy overlaps a step named `data` or `uploads`.** IAM's `*` spans `/`, so
+  `users/*/data/*` also matches `users/<sub>/runs/<job>/data/…`: reserving those step names in hydrowf-core's
+  render (or a fixed segment for outputs) closes it.
 - **Publishing sends no memo key yet.** `produced_by` names the job step only; the key memoization will
   match on (the step's tool and inputs, `user-data.md` 8) comes with memoization.
 - **Groups and admins.** A caller sees only their own jobs; sharing with a Keycloak group, or an
@@ -440,8 +501,8 @@ Verified earlier through the Tethys portal, with the same manager code:
 - **Runs from before formats follow the data lego's latest version.** A run records the data lego
   version of each output (`hydrowf/formats`), and its Item follows that version. Older runs, and runs
   whose recorded version is no longer offered, use the latest STAC version of the data lego instead.
-- **Inputs are job outputs or shared data.** There are no per-user uploads yet, and a deleted or
-  expired job's outputs can no longer be passed as inputs.
+- **Inputs are job outputs, shared data or data legos** (`{data: …}`, published uploads among them); a deleted
+  or expired job's outputs can no longer be passed as inputs.
 - **An input can expire before it is read.** Argo fetches a step's inputs when its pod starts, which
   can be much later than the submit. If the job that made an input reaches `retention.days` in
   between, the step fails to load it. The planned quota keeps the jobs a running job reads.
