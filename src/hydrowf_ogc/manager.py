@@ -70,7 +70,8 @@ from hydrowf_ogc import caller, stac
 from hydrowf_ogc.credentials import Vendor, policy_fits, vendor_from
 from hydrowf_ogc.downloads import Presigner, TooLarge, clean_key, presigner_from, split_s3_url
 from hydrowf_ogc.processor import PipelineProcessor
-from hydrowf_ogc.registry import RegistryError, RegistryProcesses, RemoteRegistry
+from hydrowf_ogc.publish import Publisher, PublishUnavailable, publisher_from
+from hydrowf_ogc.registry import LEGO, RegistryError, RegistryProcesses, RemoteRegistry
 
 LOGGER = logging.getLogger(__name__)
 
@@ -83,6 +84,21 @@ class BadExecuteRequest(ProcessorExecuteError):
 
 class CredentialsUnavailable(Exception):
     """No read keys for this job (none offered, or its outputs can't be scoped): a 404."""
+
+
+class Unpublishable(Exception):
+    """A kept output can't be published as asked: `status` (404 nothing to publish, 400 a bad request,
+    422 a lego core refuses; the registry's 403, 409 or 422 as it said them; 503 the registry or Keycloak
+    can't be reached or refuses this service; 502 any other registry answer) and what to say."""
+
+    def __init__(self, status: int, message: object):
+        super().__init__(str(message))
+        self.status, self.message = status, message
+
+
+# Registry refusals, mostly of the user's lego (logged too: a 403 can also be this service's role or azp).
+PASSED_THROUGH = {403, 409, 422}
+PUBLISH_FIELDS = {"id", "version", "title", "description", "visibility", "extent"}   # all a client may set
 
 
 class ForbiddenInput(ProcessorExecuteError):
@@ -297,6 +313,8 @@ class ArgoManager(BaseManager):
         self.namespace: str = argo.get("namespace", "argo")
         self.reader: Reader | None = manager_def.get("reader") or reader_from(
             (argo.get("credentials") or {}).get("steps"), self.bucket, self.vendor)
+        self.publisher: Publisher | None = manager_def.get("publisher") or publisher_from(
+            argo.get("publish"), self.registry.url if self.registry else None)
         if self.registry:                          # the processes come from hydrowf-registry, not resources
             self.processes = RegistryProcesses(self.registry)
         else:
@@ -467,6 +485,56 @@ class ArgoManager(BaseManager):
             if name in data and url.endswith("/"):
                 results[name].update(self.item_for(run, name, url, data[name]))
         return MIMETYPE, results
+
+    def publish_output(self, job_id: str, step: str, output: str, request: object) -> dict:
+        """Publish the caller's kept step output `step`/`output` of job `job_id` as a data lego of theirs
+        (hydrowf-core design user-data.md 4.2): the client names it (`request`: PUBLISH_FIELDS), and
+        everything else comes from the run, never from the client: its type (what the step wrote,
+        hydrowf/step-formats), its location (the output's own key), and produced_by (this job step). The
+        registry gets it with the caller's token and this service's; the stored lego is returned, and of its
+        refusals only those about the lego (PASSED_THROUGH) reach the client as said. JobNotFoundError for
+        someone else's job; Unpublishable otherwise."""
+        if self.publisher is None:
+            raise Unpublishable(404, "this service publishes no kept outputs (no `publish` section)")
+        if not isinstance(request, dict) or not set(request) <= PUBLISH_FIELDS:   # before any Argo call
+            raise Unpublishable(400, f"the body is a JSON object of {', '.join(sorted(PUBLISH_FIELDS))}")
+        run = self._run(job_id)                    # the caller's own job, or a 404
+        ref = f"{step}/{output}"
+        if run.keep is None or ref not in run.keep:
+            raise Unpublishable(404, f"job {job_id} didn't keep {ref} (execute with \"keep\": [\"{ref}\"])")
+        with job_lookup(job_id):                   # deleted since _run: a 404 too
+            url = self.runtime.step_outputs(job_id).get(ref)
+        if url is None:
+            raise Unpublishable(404, f"step {step} of job {job_id} hasn't written {output}")
+        bucket, key = split_s3_url(url)
+        if bucket != self.bucket or not clean_key(key) or job_of_key(key, caller.owner()) != run.name:
+            raise Unpublishable(404, f"{ref} lies outside job {job_id}'s own keys")
+        datatype = run.step_formats.get(ref, "")
+        type_id, _, type_version = datatype.rpartition("@")
+        lego = {**request, "kind": "data", "type": {"id": type_id, "version": type_version}, "location": key,
+                "produced_by": {"job": run.name, "step": step, "output": output,
+                                "pipeline": {"id": run.pipeline, "version": run.labels.get("hydrowf/version", "")}}}
+        try:
+            LEGO.validate_python(lego)             # core's own checks first: a clear 422 before the registry
+        except ValidationError as err:
+            first = err.errors()[0]
+            raise Unpublishable(422, f"{'.'.join(str(p) for p in first['loc']) or 'lego'}: {first['msg']}") from err
+        try:
+            status, answer = self.publisher.publish(lego, caller.identity()[1])
+        except PublishUnavailable as err:
+            LOGGER.warning("publishing %s of job %s: %s", ref, job_id, err)
+            raise Unpublishable(503, "the registry can't take it right now") from err
+        if status == 201:
+            return answer
+        if status in PASSED_THROUGH and isinstance(answer, dict):    # the registry's own JSON problem
+            LOGGER.info("publishing %s of job %s: the registry refused (%s): %.500s", ref, job_id, status, answer)
+            raise Unpublishable(status, answer)
+        LOGGER.warning("publishing %s of job %s: the registry answered %s: %.500s", ref, job_id, status, answer)
+        if status in PASSED_THROUGH:               # not the registry's JSON: a proxy's page, say; not theirs
+            raise Unpublishable(status, "the registry refused it")
+        if status == 401:                          # after a retry with a new service token (Publisher.publish)
+            raise Unpublishable(503, "the registry can't take it right now")
+        raise Unpublishable(502, "the registry couldn't store it")
 
     def get_job_credentials(self, job_id: str) -> dict:
         """Read keys for the caller's succeeded job's outputs (credentials.py): short-lived, read-only, and

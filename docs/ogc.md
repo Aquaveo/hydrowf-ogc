@@ -266,7 +266,41 @@ or directory output is `400`, and nothing runs. A kept output is never collected
 not even when the job is dismissed or expires; an intermediate output nobody kept goes as soon as the job
 completes; a pipeline output goes with the job, as before. The run records every step output's datatype
 (`hydrowf/step-formats`), so a kept intermediate output is an input of the type it was written as.
-Publishing a kept output as a data lego, and deleting one, come next (design `user-data.md` 4.2, 6.4).
+Publishing a kept output as a data lego is the next section; deleting one comes later (design `user-data.md` 6.4).
+
+## Publishing a kept output
+
+`POST /ogc/jobs/{id}/outputs/{step}/{output}/publish` (a bearer token; the caller's own job) makes a kept
+output a data lego of the caller's in hydrowf-registry
+([publish.py](../src/hydrowf_ogc/publish.py), `ArgoManager.publish_output`):
+
+```json
+{"id": "alice/my-basin-run", "version": "1.0.0", "title": "My basin run", "visibility": "public"}
+```
+
+The body names it (`id`, `version`, `title`, `description`, `visibility`, `extent`; anything else is `400`).
+Everything else comes from the run, never from the client: its `type` is what the step wrote
+(`hydrowf/step-formats`), its `location` is the output's own key, and `produced_by` is this job step. No bytes
+are copied: nothing writes a finished step's keys again. The registry gets it with the caller's token (whose it
+is: the namespace and the `users/<sub>/` location rules) and this service's own (a Keycloak client-credentials
+token of its service account, realm role `produced-by-writer`, in `X-Hydrowf-Service-Token`): only this
+service may set `produced_by`. `201` and the stored lego; an output the job didn't keep, a step that didn't
+write it, or someone else's job is `404`; a lego hydrowf-core refuses is `422`. Of the registry's refusals,
+`403`, `409` and `422` pass through as it said them (its JSON problem; logged too, since a `403` can also
+mean this service's client lacks `produced-by-writer` or isn't the registry's `HYDROWF_OGC_CLIENT_ID`). A
+registry `401` (this service's token) drops the token and is retried once with a new one. An unreachable or
+slow registry or Keycloak (connecting bounded per step, then each exchange cut at 15 s), or a second `401`,
+is a generic `503`; any other registry answer is a generic `502`, logged with what the registry said.
+
+Config, under `server.manager.connection` (with `registry`):
+
+```yaml
+publish: {client_id: hydrowf-ogc}       # token_url defaults to HYDROWF_OIDC_ISSUER's token endpoint
+```
+
+with the client's secret in `HYDROWF_OGC_CLIENT_SECRET`. In Keycloak: a confidential client `hydrowf-ogc`
+with service accounts on, the realm role `produced-by-writer` in its service-account roles, and the
+`hydrowf-api` audience; hydrowf-registry runs with `HYDROWF_OGC_CLIENT_ID=hydrowf-ogc`.
 
 ## Dismissing a job
 
@@ -375,10 +409,11 @@ Verified earlier through the Tethys portal, with the same manager code:
 - **No storage quota yet.** Space is bounded only by `retention.days` (30 by default). A per-user
   quota (50 GB: evict the caller's oldest finished jobs, never running ones or one this run reads,
   then refuse) is planned.
-- **Kept outputs can't be used without their job yet.** A kept output outlives its job's workflow
-  (dismissed or expired) and still counts toward its owner's space, but it is an input only while the job
-  exists: inputs are checked against the job's owner. Publishing it as a data lego, which makes it an input
-  for good, and deleting it come next (hydrowf-core design `user-data.md` 4.2, 6.4).
+- **A kept output's key is an input only while its job exists.** Published, it is a data lego, an input by
+  `{data: …}` for good; passing its `s3://` key once its job is gone, and deleting it, come next
+  (hydrowf-core design `user-data.md` 6.4, 6.5).
+- **Publishing sends no memo key yet.** `produced_by` names the job step only; the key memoization will
+  match on (the step's tool and inputs, `user-data.md` 8) comes with memoization.
 - **Groups and admins.** A caller sees only their own jobs; sharing with a Keycloak group, or an
   admin who sees everyone's, comes with the authorization work.
 - **Group-visible pipelines.** The registry shows a caller their own legos and public ones; a

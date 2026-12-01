@@ -13,6 +13,7 @@ pygeoapi builds every link as server.url + "/processes":
     GET    /jobs  /jobs/{id}  /jobs/{id}/results                     a bearer token: their jobs only
     GET    /jobs/{id}/credentials                                    read keys for their job's outputs (no-store)
     GET    /jobs/{id}/steps                                          each step's status in their job
+    POST   /jobs/{id}/outputs/{step}/{output}/publish                a kept output as a data lego of theirs
     DELETE /jobs/{id}
 
 API and its manager are built once, at startup (a bad manager config stops the service there).
@@ -50,7 +51,7 @@ from starlette.routing import Route
 from hydrowf_core.auth import BearerAuth, bearer_from_env, bearer_token
 from hydrowf_ogc.caller import acting_as, owner_from
 from hydrowf_ogc.credentials import IssuerUnavailable
-from hydrowf_ogc.manager import CredentialsUnavailable
+from hydrowf_ogc.manager import CredentialsUnavailable, Unpublishable
 
 LOGGER = logging.getLogger(__name__)
 
@@ -150,8 +151,10 @@ def to_response(headers: dict, status: int, content: str | bytes | dict) -> Resp
     return response
 
 
-def endpoint(api: API, bearer: BearerAuth | None, functions: dict[str, ApiFunction], open_reads: bool):
-    """The Starlette endpoint that runs functions[method] for the caller its token names."""
+def endpoint(api: API, bearer: BearerAuth | None, functions: dict[str, ApiFunction], open_reads: bool,
+             keeps: bool = False):
+    """The Starlette endpoint that runs functions[method] for the caller its token names. `keeps`: its POST
+    body is an execution's, whose `keep` the manager reads (caller.keep)."""
     def call(function: ApiFunction, api_request: APIRequest, args: tuple, owner: str | None,
              token: str | None, keep: tuple[str, ...] = ()) -> Result:
         if owner is None:
@@ -168,10 +171,10 @@ def endpoint(api: API, bearer: BearerAuth | None, functions: dict[str, ApiFuncti
         token = bearer_token(authorization) if owner else None    # verified: the registry is read with it
         api_request = APIRequest(request, api.locales)  # not from_starlette: it reads any body, unbounded
         keep: tuple[str, ...] = ()
-        if request.method == "POST":                   # the only route that takes a body (execution)
+        if request.method == "POST":                   # execution and publish take a body
             try:
                 api_request._data = await read_body(request)  # what from_starlette sets; b"" otherwise
-                keep = keep_from(api_request._data)
+                keep = keep_from(api_request._data) if keeps else ()
             except BodyTooLarge:
                 return JSONResponse({"error": f"the body is over {MAX_BODY} bytes"}, status_code=413)
             except BadKeep as err:
@@ -211,6 +214,24 @@ def job_steps(api: API, api_request: APIRequest, job_id: str) -> Result:
         return headers, HTTPStatus.NOT_FOUND, {"error": str(err)}
 
 
+def job_publish(api: API, api_request: APIRequest, job_id: str, step: str, output: str) -> Result:
+    """POST /jobs/{id}/outputs/{step}/{output}/publish: the caller's kept step output as a data lego of theirs
+    in hydrowf-registry (ArgoManager.publish_output). Not pygeoapi's. The body names it: {id, version, title,
+    description?, visibility?, extent?}; 201 and the stored lego, or the refusal's status and why."""
+    headers = {"Content-Type": "application/json"}
+    try:
+        request = json.loads(api_request._data or b"{}")
+    except ValueError:
+        return headers, HTTPStatus.BAD_REQUEST, {"error": "the body is a JSON object"}
+    try:
+        return headers, HTTPStatus.CREATED, api.manager.publish_output(job_id, step, output, request)
+    except JobNotFoundError as err:
+        return headers, HTTPStatus.NOT_FOUND, {"error": str(err)}
+    except Unpublishable as err:
+        message = err.message if isinstance(err.message, dict) else {"error": err.message}
+        return headers, err.status, message
+
+
 def no_store(handle):
     """`handle` with Cache-Control: no-store on every answer (401s, format errors, server errors too), and
     GET only: HEAD would issue keys only to drop them, and other methods get this 405 rather than Starlette's."""
@@ -232,8 +253,9 @@ def create_app(config: dict, openapi: dict, bearer: BearerAuth | None) -> Starle
     api = API(config, openapi)
     prefix = urlparse(config["server"]["url"]).path.rstrip("/")
 
-    def route(path: str, functions: dict[str, ApiFunction], open_reads: bool = False) -> Route:
-        return Route(prefix + path or "/", endpoint(api, bearer, functions, open_reads), methods=list(functions))
+    def route(path: str, functions: dict[str, ApiFunction], open_reads: bool = False, keeps: bool = False) -> Route:
+        return Route(prefix + path or "/", endpoint(api, bearer, functions, open_reads, keeps),
+                     methods=list(functions))
 
     app = Starlette(routes=[
         route("", {"GET": core_api.landing_page}, open_reads=True),
@@ -242,13 +264,14 @@ def create_app(config: dict, openapi: dict, bearer: BearerAuth | None) -> Starle
         route("/processes", {"GET": processes_api.describe_processes}, open_reads=True),
         route("/processes/{process_id}", {"GET": processes_api.describe_processes}, open_reads=True),
         # Jobs and their results (presigned download links) belong to a caller: no open reads
-        route("/processes/{process_id}/execution", {"POST": processes_api.execute_process}),
+        route("/processes/{process_id}/execution", {"POST": processes_api.execute_process}, keeps=True),
         route("/jobs", {"GET": processes_api.get_jobs}),
         route("/jobs/{job_id}", {"GET": processes_api.get_jobs, "DELETE": processes_api.delete_job}),
         route("/jobs/{job_id}/results", {"GET": processes_api.get_job_result}),
         Route(prefix + "/jobs/{job_id}/credentials", no_store(endpoint(api, bearer, {"GET": job_credentials}, False)),
               methods=["GET", "POST", "PUT", "PATCH", "DELETE"]),      # all answered (and no-store) by no_store
         route("/jobs/{job_id}/steps", {"GET": job_steps}),
+        route("/jobs/{job_id}/outputs/{step}/{output}/publish", {"POST": job_publish}),
     ])
     app.state.api = api
     return app
