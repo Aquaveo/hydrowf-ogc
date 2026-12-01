@@ -241,6 +241,29 @@ as (the `hydrowf/formats` annotation, hydrowf-core), and an output recorded as a
 input takes is `400` (e.g. an `ngen-cng` folder where an `ngen-run` is wanted). A file inside an output,
 a shared key and an output of a run from before formats have no recorded type and are not checked.
 
+## Where a job's outputs go, and keeping them
+
+Every output of a job is stored in its owner's space, by step name:
+`users/<sub>/runs/<job id>/<step>/<output>/` (a `.tgz` output as `…/<output>/<output>.tgz`), so one
+user's data is one prefix (hydrowf-core `render(owner=…)`, design `user-data.md`). An input from one of
+the caller's jobs is one such output, under their own `users/<sub>/` with the job's `hydrowf/owner` label
+theirs too; jobs from before this layout keep `<job id>/<pod>/<output>` until they expire.
+
+The execute body may list step outputs to keep past the job, any step's, intermediate ones too:
+
+```json
+{"inputs": {...}, "keep": ["preprocess/ngen_run", "to-cng/cng"]}
+```
+
+`keep` isn't part of OGC API - Processes, and pygeoapi passes the manager only `inputs`, `outputs` and
+`subscriber`, so the service reads it from the body itself and carries it with the caller
+([caller.py](../src/hydrowf_ogc/caller.py)). At most 64 names; one that isn't `<step>/<output>` of a file
+or directory output is `400`, and nothing runs. A kept output is never collected (artifact GC `Never`),
+not even when the job is dismissed or expires; an intermediate output nobody kept goes as soon as the job
+completes; a pipeline output goes with the job, as before. The run records every step output's datatype
+(`hydrowf/step-formats`), so a kept intermediate output is an input of the type it was written as.
+Publishing a kept output as a data lego, and deleting one, come next (design `user-data.md` 4.2, 6.4).
+
 ## Dismissing a job
 
 `DELETE /ogc/jobs/{id}` answers 200 at once; the job goes away shortly after. A running job is
@@ -253,7 +276,8 @@ then it still reads as the caller's job; poll until `GET /ogc/jobs/{id}` is 404 
 A finished job is kept for `connection.retention.days` (30 if unset), then Argo deletes its workflow
 (`ttlStrategy`). Deleting a workflow deletes its outputs and archived logs from the bucket too
 (`artifactGC: OnWorkflowDeletion`, which runs a small Argo pod), so expiry and `DELETE /ogc/jobs/{id}`
-both free the space. The clock starts when a job finishes, so a running job is never expired;
+both free the space; outputs the job kept (above) stay, and intermediate ones it didn't went when it
+completed. The clock starts when a job finishes, so a running job is never expired;
 an *input* it takes from another of the caller's jobs can be, though (see Known gaps).
 Workflows submitted before this have neither setting; remove them, and their `<job id>/` keys,
 by hand.
