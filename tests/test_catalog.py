@@ -192,6 +192,13 @@ def test_a_hosted_items_assets_come_from_its_manifest(client):
     assert assets["manifest.json"]["roles"] == ["metadata"]
 
 
+def test_a_public_legos_item_link_in_data_answers_with_its_item(client):
+    [lego] = [d for d in client.get("/ogc/data").json()["data"] if d["id"] == "hydrowf/conus-region"]
+    [link] = [link for link in lego["links"] if link["rel"] == "item"]
+    found = client.get(link["href"].removeprefix(URL.removesuffix("/ogc")))
+    assert found.status_code == 200 and valid(found.json(), "item")["id"] == "hydrowf:conus-region@1.0.0"
+
+
 def test_a_one_file_item_has_that_file(client):
     found = valid(client.get("/ogc/stac/collections/hydrowf:hydrofabric-gpkg/items/hydrowf:conus-region@1.0.0")
                   .json(), "item")

@@ -20,7 +20,7 @@ from urllib.parse import quote
 from boto3.exceptions import Boto3Error
 from botocore.exceptions import BotoCoreError, ClientError
 
-from hydrowf_core.models.lego import DataLego, DatatypeLego, Lego, Visibility
+from hydrowf_core.models.lego import DataLego, DatatypeLego, Lego, Visibility, ogc_id
 from hydrowf_ogc.downloads import Presigner
 from hydrowf_ogc.registry import version_key
 
@@ -54,12 +54,26 @@ def path_of(lego: DataLego) -> str:
     return f"data/{lego.id}/{lego.version}"
 
 
+def item_id(lego: DataLego) -> str:
+    """The lego's STAC Item id (catalog.py): hydrowf:conus-region@1.0.0."""
+    return f"{ogc_id(lego.id)}@{lego.version}"
+
+
+def item_path(lego: DataLego) -> str:
+    """The lego's STAC Item under /ogc: stac/collections/<its datatype>/items/<item_id>."""
+    return f"stac/collections/{ogc_id(lego.type.id)}/items/{item_id(lego)}"
+
+
 def summary(lego: DataLego, base: str) -> dict:
+    """What /data says of a lego, with links to itself and, when it is public (so it has a period: the registry
+    refuses public data without one, and the catalog lists it), to its STAC Item."""
+    visibility = lego.visibility.value if isinstance(lego.visibility, Visibility) else lego.visibility
+    links = [{"rel": "self", "type": "application/json", "href": f"{base}/{path_of(lego)}"}]
+    if visibility == Visibility.PUBLIC.value:
+        links.append({"rel": "item", "type": "application/geo+json", "href": f"{base}/{item_path(lego)}"})
     return {"id": lego.id, "version": lego.version, "title": lego.title, "description": lego.description,
             "type": {"id": lego.type.id, "version": lego.type.version}, "owner": lego.owner,
-            "visibility": lego.visibility.value if isinstance(lego.visibility, Visibility) else lego.visibility,
-            "hosted": lego.location is not None,
-            "links": [{"rel": "self", "type": "application/json", "href": f"{base}/{path_of(lego)}"}]}
+            "visibility": visibility, "hosted": lego.location is not None, "links": links}
 
 
 def ordered(legos: list) -> list:

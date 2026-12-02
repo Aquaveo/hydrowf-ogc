@@ -31,7 +31,7 @@ from typing import Any
 from urllib.parse import quote, urlencode
 
 from hydrowf_core.models.lego import DataLego, DatatypeLego, ogc_id
-from hydrowf_ogc.data import path_of
+from hydrowf_ogc.data import item_id, path_of
 from hydrowf_ogc.registry import version_key
 from hydrowf_ogc.stac import DIRECTORY_FORMATS, MEDIA_TYPES, STAC_VERSION, Manifest, utc_text
 
@@ -111,10 +111,6 @@ class ContentsCache:
 
 
 # ---- Items
-
-
-def item_id(lego: DataLego) -> str:
-    return f"{ogc_id(lego.id)}@{lego.version}"
 
 
 def period(lego: DataLego, contents: Contents) -> tuple[datetime, datetime] | None:
