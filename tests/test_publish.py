@@ -544,3 +544,39 @@ def test_data_that_isnt_public_needs_no_period(visibility):
     m = publishing()
     m.publish_output(JOB, "run", "ngen_run", {**NAMED, "visibility": visibility})
     assert "extent" not in m.publisher.sent[0][0]
+
+
+# ---- a directory output: its key ends in "/" (written in place, archive: none), as Argo records it
+
+
+class BucketPresigner:
+    """exists and list over an in-memory bucket's keys, list taking its prefix as Presigner.list does (one "/"
+    added only when it is missing)."""
+
+    def __init__(self, keys):
+        self.keys = set(keys)
+
+    def exists(self, s3_url):
+        return s3_url.removeprefix("s3://my-bucket/") in self.keys
+
+    def list(self, s3_url, limit=1000):
+        prefix = s3_url.removeprefix("s3://my-bucket/")
+        prefix = prefix if prefix.endswith("/") else prefix + "/"
+        found = sorted(k[len(prefix):] for k in self.keys if k.startswith(prefix))
+        return [(name, 1) for name in found[:limit]], len(found) > limit
+
+
+DIRECTORY = f"users/{ME}/runs/{JOB}/run/ngen-run/"
+
+
+@pytest.mark.parametrize("stored", [True, False], ids=["stored", "deleted"])
+def test_a_directory_output_is_published_while_its_objects_are_there(stored):
+    m = publishing(step_outputs={JOB: {"run/ngen_run": f"s3://my-bucket/{DIRECTORY}"}})
+    m.presigner = BucketPresigner([f"{DIRECTORY}config/realization.json"] if stored else [])
+    if stored:
+        m.publish_output(JOB, "run", "ngen_run", NAMED)
+        assert m.publisher.sent[0][0]["location"] == DIRECTORY
+    else:
+        with pytest.raises(Unpublishable, match="was deleted") as err:
+            m.publish_output(JOB, "run", "ngen_run", NAMED)
+        assert err.value.status == 404 and m.publisher.sent == []

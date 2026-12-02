@@ -822,10 +822,11 @@ class ArgoManager(BaseManager):
 
     def _stored(self, key: str) -> bool:
         """Whether output `key` is still in the bucket (its object, or keys under it): not deleted with
-        delete_output. Unpublishable (503) when the bucket can't say."""
+        delete_output. A directory output's key ends in "/" (archive: none, as Argo records it): only the keys
+        under it count. Unpublishable (503) when the bucket can't say."""
         try:
-            return (self.presigner.exists(f"s3://{self.bucket}/{key}")
-                    or bool(self.presigner.list(f"s3://{self.bucket}/{key}/", limit=1)[0]))
+            return ((not key.endswith("/") and self.presigner.exists(f"s3://{self.bucket}/{key}"))
+                    or bool(self.presigner.list(f"s3://{self.bucket}/{key}", limit=1)[0]))   # list adds one "/"
         except S3_ERRORS as err:
             LOGGER.warning("publishing %s: the bucket can't be read: %s", key, err)
             raise Unpublishable(503, "the bucket can't be read right now") from err
