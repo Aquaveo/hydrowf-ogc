@@ -662,7 +662,8 @@ class ArgoManager(BaseManager):
 
     def get_job_steps(self, job_id: str) -> dict:
         """{"jobID", "steps": {step: status}} for the caller's job, statuses as STEP_STATUS words, and, when
-        outputs were reused, "cached": {"<step>/<output>": "id@version"}. Every step of the job's pipeline is
+        outputs were reused, "cached": {"<step>/<output>": "id@version"}, and when it kept any, "kept":
+        ["<step>/<output>", ...] (what publish_output may publish once it succeeds). Every step of the job's pipeline is
         listed when the pipeline is still offered; a reused step is cached, a step only reused steps read from
         skipped, and any other step the runner never started is pending while the job runs, and skipped once
         it has finished (a step before it failed)."""
@@ -677,7 +678,8 @@ class ArgoManager(BaseManager):
         steps.update({name: STEP_STATUS.get(phase, "pending") for name, phase in run.steps.items()
                       if name not in steps})                      # planned unknown: the registry wasn't read
         steps.update({name: word for name, word in not_run.items() if name not in steps})
-        return {"jobID": job_id, "steps": steps, **({"cached": dict(run.cached)} if run.cached else {})}
+        return {"jobID": job_id, "steps": steps, **({"cached": dict(run.cached)} if run.cached else {}),
+                **({"kept": list(run.keep)} if run.keep else {})}
 
     def get_job_result(self, job_id: str) -> tuple[str, Any]:
         """A link per output (result_link); a directory output whose data lego is `driver: stac` with

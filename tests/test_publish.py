@@ -1,5 +1,6 @@
 """Publishing a kept step output as a data lego (hydrowf-core design user-data.md 4.2)."""
 import copy
+import dataclasses
 import io
 import json
 import socket
@@ -580,3 +581,11 @@ def test_a_directory_output_is_published_while_its_objects_are_there(stored):
         with pytest.raises(Unpublishable, match="was deleted") as err:
             m.publish_output(JOB, "run", "ngen_run", NAMED)
         assert err.value.status == 404 and m.publisher.sent == []
+
+
+@pytest.mark.parametrize("keep, kept", [(["run/ngen_run"], ["run/ngen_run"]), ([], None), (None, None)],
+                         ids=["kept", "nothing-kept", "before-keep"])
+def test_a_jobs_steps_say_what_it_kept(keep, kept):
+    """A client offers to publish what a job kept without having to remember what it asked for."""
+    m = publishing(run=dataclasses.replace(DONE, keep=keep))
+    assert m.get_job_steps(JOB).get("kept") == kept
