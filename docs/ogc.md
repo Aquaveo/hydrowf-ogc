@@ -149,9 +149,12 @@ is a 401 too (PyJWT can't tell it from an unknown key id), logged as a warning.
 `GET /ogc/jobs/{id}/steps` answers `{"jobID", "steps": {<step>: <status>}}` for the caller's job, in the
 pipeline's step order. OGC API - Processes reports a job as a whole; this route is hydrowf's own. The
 statuses are the same words whatever runs the steps (Argo here, an HPC adapter later): `pending`,
-`running`, `successful`, `failed`, `skipped`. A step the runner never started is `pending` while the job
-runs and `skipped` once it has finished (a step before it failed). The plan comes from the job's pipeline
-in the registry; a pipeline no longer offered lists only the steps that ran.
+`running`, `successful`, `failed`, `skipped`, `cached`. A step whose outputs were reused (next section but
+one) is `cached`, and the answer's `"cached": {"<step>/<output>": "<id>@<version>"}` names the data lego
+reused for each output; a step only reused steps read from is `skipped`. Any other step the runner never
+started is `pending` while the job runs and `skipped` once it has finished (a step before it failed). The
+plan comes from the job's pipeline in the registry; a pipeline no longer offered lists only the steps that
+ran.
 
 ## Read keys for a job's outputs
 
@@ -279,6 +282,52 @@ not even when the job is dismissed or expires; an intermediate output nobody kep
 completes; a pipeline output goes with the job, as before. The run records every step output's datatype
 (`hydrowf/step-formats`), so a kept intermediate output is an input of the type it was written as.
 Publishing a kept output as a data lego is the next section; deleting one comes later (design `user-data.md` 6.4).
+
+## Reusing earlier outputs (memoization)
+
+A tool marked `memoizable` gives the same bytes for the same inputs (hydrowf-core design `user-data.md` 8), so
+a run may reuse an earlier output instead of running the step again. Every run records each memoizable step's
+memo key (`hydrowf/step-keys`): the tool, its inputs and the datatypes it writes. An `s3://` input counts by
+the `produced_by` of the live data lego that holds it, read from the registry at execute. One no data lego with
+a key holds (an upload, a shared input), or any while the registry can't be read, leaves the step keyless, and
+every step that reads its outputs: they always run.
+
+With a registry, a step is reused when a data lego the caller may use, read from the registry at execute
+(withdrawn ones are never used), was published from an output written under the step's key: the same
+`produced_by.key` and output, of the datatype the step writes there, kept under its owner's
+`users/<sub>/runs/<that job>/`. The caller's own come first, then public ones, then by id and newest version.
+Only kept and published outputs are reused, so a hit never depends on another job's lifetime. A step is reused
+only when every output the run needs from it (a pipeline output, a kept one, another step's input) has one; the
+steps after it read the reused legos where they are, someone else's `users/<sub>/runs/` too (staged with the
+cluster's credentials, or read in place with the step's read keys, as any data lego). A step that only reused
+steps read from isn't run either, unless one of its outputs is a pipeline output or kept; a run with every step
+reused runs no pod: it is done at once.
+
+`"memo": false` in the execute body runs every step (the keys are still recorded):
+
+```json
+{"inputs": {...}, "memo": false}
+```
+
+A `memo` that isn't `true` or `false` is `400`, and nothing runs. A registry that can't be read at execute
+runs every step (logged), unless a step names a data lego: that is still `503`.
+
+A reused pipeline output's result is `{"data": "<id>@<version>", ...}` with the lego's own links (and STAC
+`item`, typed by the lego's datatype). Results read the registry snapshot (up to `ttl` old), so a lego withdrawn
+since says so in `error` once the snapshot has caught up. `GET /ogc/jobs/{id}/credentials` covers only the
+outputs the job wrote; read keys for a reused one come with its data
+(`GET /ogc/data/{ns}/{name}/{version}/credentials`, named in the job's steps under `cached`).
+
+Publishing a kept output records its step's memo key in `produced_by.key`, so later runs can reuse it, when the
+run's pipeline (as the registry offers it) runs a memoizable tool at that step. The key itself comes from the
+workflow's `hydrowf/step-keys` annotation: like `hydrowf/reads`, which the step-key vendor issues read keys for,
+it is trusted as written, so whoever may edit workflows in the cluster (this service, and cluster admins) is
+inside the trust boundary. A forged key would let published bytes stand in for that step in other users' runs.
+
+No tool in `registry/legos.yaml` is memoizable yet. A lego version never changes, so marking one is a new
+version (and a new version of each pipeline using it), and its image must be pinned by digest (nothing checks
+it yet): the key names the tool by id@version, trusting its image not to change. `ngiab-to-cng` can't be one
+(it writes the run's id, `{run}`, into its output), so nothing downstream of its `cng` output has a key either.
 
 ## Publishing a kept output
 

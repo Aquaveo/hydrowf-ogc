@@ -17,7 +17,8 @@ before anything is copied (the registry checks again when it is published).
 
 So does an execute request's `keep` (keep()): the step outputs to keep past the run. It is no part of OGC
 API - Processes' execute body, and pygeoapi hands the manager only its `inputs`, `outputs` and
-`subscriber`, so the service reads it from the body it already reads (hydrowf_ogc.app).
+`subscriber`, so the service reads it from the body it already reads (hydrowf_ogc.app). Its `memo` (memo())
+travels the same way: false runs every step, reusing no earlier output (hydrowf-core design user-data.md 8).
 """
 from __future__ import annotations
 
@@ -33,6 +34,7 @@ _owner: ContextVar[str | None] = ContextVar("hydrowf_owner", default=None)
 _token: ContextVar[str | None] = ContextVar("hydrowf_token", default=None)
 _keep: ContextVar[tuple[str, ...]] = ContextVar("hydrowf_keep", default=())
 _groups: ContextVar[frozenset[str]] = ContextVar("hydrowf_groups", default=frozenset())
+_memo: ContextVar[bool] = ContextVar("hydrowf_memo", default=True)
 
 
 class NoCaller(RuntimeError):
@@ -47,14 +49,15 @@ def owner_from(claims: dict) -> str | None:
 
 @contextmanager
 def acting_as(owner: str, token: str | None = None, keep: tuple[str, ...] = (),
-              groups: frozenset[str] = frozenset()) -> Iterator[None]:
+              groups: frozenset[str] = frozenset(), memo: bool = True) -> Iterator[None]:
     """For the length of the block: the caller is `owner`, whose verified bearer token is `token` (naming
-    `groups`), and whose execute request keeps `keep`."""
+    `groups`), and whose execute request keeps `keep` and reuses earlier outputs unless `memo` is false."""
     owner_reset, token_reset, keep_reset = _owner.set(owner), _token.set(token), _keep.set(tuple(keep))
-    groups_reset = _groups.set(frozenset(groups))
+    groups_reset, memo_reset = _groups.set(frozenset(groups)), _memo.set(bool(memo))
     try:
         yield
     finally:
+        _memo.reset(memo_reset)
         _groups.reset(groups_reset)
         _keep.reset(keep_reset)
         _token.reset(token_reset)
@@ -72,6 +75,11 @@ def owner() -> str:
 def keep() -> tuple[str, ...]:
     """The current execute request's `keep`: "<step>/<output>" names; () when it asked for none."""
     return _keep.get()
+
+
+def memo() -> bool:
+    """Whether the current execute request may reuse earlier outputs (its `memo`, true unless it said false)."""
+    return _memo.get()
 
 
 def groups() -> frozenset[str]:

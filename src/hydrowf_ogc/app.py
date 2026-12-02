@@ -117,25 +117,39 @@ class BodyTooLarge(Exception):
 MAX_KEEP = 64                                  # step outputs one run may keep
 
 
-class BadKeep(Exception):
-    """An execute body's `keep` that isn't a list of "<step>/<output>" names: a 400."""
+class BadExecution(Exception):
+    """An execute body's `keep` that isn't a list of "<step>/<output>" names, or `memo` that isn't a boolean: a 400."""
+
+
+def execution_object(body: bytes) -> dict:
+    """The execute body as a JSON object; {} without one, or for a body that isn't one (pygeoapi answers that
+    itself). json.loads takes the raw bytes, so it reads a body that starts with a UTF-8 byte-order mark, which
+    pygeoapi refuses itself (it decodes first): such a request is a 400 before anything runs, so the two needn't
+    agree on it."""
+    try:
+        data = json.loads(body) if body else {}
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def keep_from(body: bytes) -> tuple[str, ...]:
     """The execute body's `keep`: the step outputs to keep past the run ("<step>/<output>", at most
-    MAX_KEEP). () without one, or for a body that isn't a JSON object (pygeoapi answers that itself).
-    Whether each names a step's output is render's check (a 400 from the manager). json.loads takes the
-    raw bytes, so it reads a body that starts with a UTF-8 byte-order mark, which pygeoapi refuses itself
-    (it decodes first): such a request is a 400 before anything runs, so the two needn't agree on it."""
-    try:
-        data = json.loads(body) if body else {}
-    except ValueError:
-        return ()
-    keep = data.get("keep", []) if isinstance(data, dict) else []
+    MAX_KEEP). () without one. Whether each names a step's output is render's check (a 400 from the manager)."""
+    keep = execution_object(body).get("keep", [])
     if not isinstance(keep, list) or len(keep) > MAX_KEEP or not all(
             isinstance(name, str) and 0 < len(name) <= 128 for name in keep):
-        raise BadKeep(f"keep is a list of at most {MAX_KEEP} \"<step>/<output>\" names")
+        raise BadExecution(f"keep is a list of at most {MAX_KEEP} \"<step>/<output>\" names")
     return tuple(dict.fromkeys(keep))          # in order, each once
+
+
+def memo_from(body: bytes) -> bool:
+    """The execute body's `memo`: false runs every step, reusing no earlier output (hydrowf-core design
+    user-data.md 8); true without one."""
+    memo = execution_object(body).get("memo", True)
+    if not isinstance(memo, bool):
+        raise BadExecution("memo is true or false")
+    return memo
 
 
 async def read_body(request: Request) -> bytes:
@@ -168,12 +182,12 @@ def to_response(headers: dict, status: int, content: str | bytes | dict) -> Resp
 def endpoint(api: API, bearer: BearerAuth | None, functions: dict[str, ApiFunction], open_reads: bool,
              keeps: bool = False):
     """The Starlette endpoint that runs functions[method] for the caller its token names. `keeps`: its POST
-    body is an execution's, whose `keep` the manager reads (caller.keep)."""
+    body is an execution's, whose `keep` and `memo` the manager reads (caller.keep, caller.memo)."""
     def call(function: ApiFunction, api_request: APIRequest, args: tuple, who: tuple[str, frozenset[str]] | None,
-             token: str | None, keep: tuple[str, ...] = ()) -> Result:
+             token: str | None, keep: tuple[str, ...] = (), memo: bool = True) -> Result:
         if who is None:
             return function(api, api_request, *args)
-        with acting_as(who[0], token, keep, who[1]):    # set in the worker thread that runs the call
+        with acting_as(who[0], token, keep, who[1], memo):    # set in the worker thread that runs the call
             return function(api, api_request, *args)
 
     async def handle(request: Request) -> Response:
@@ -185,20 +199,22 @@ def endpoint(api: API, bearer: BearerAuth | None, functions: dict[str, ApiFuncti
         token = bearer_token(authorization) if who else None      # verified: the registry is read with it
         api_request = APIRequest(request, api.locales)  # not from_starlette: it reads any body, unbounded
         keep: tuple[str, ...] = ()
+        memo = True
         if request.method == "POST":                   # execution and publish take a body
             try:
                 api_request._data = await read_body(request)  # what from_starlette sets; b"" otherwise
-                keep = keep_from(api_request._data) if keeps else ()
+                if keeps:
+                    keep, memo = keep_from(api_request._data), memo_from(api_request._data)
             except BodyTooLarge:
                 return JSONResponse({"error": f"the body is over {MAX_BODY} bytes"}, status_code=413)
-            except BadKeep as err:
+            except BadExecution as err:
                 return JSONResponse({"error": str(err)}, status_code=400)
         if not api_request.is_valid():                 # an unsupported ?f= or Accept
             return to_response(*api.get_format_exception(api_request))
         method = "GET" if request.method == "HEAD" else request.method
         args = tuple(request.path_params.values())     # process_id or job_id, in path order
         return to_response(*await run_in_threadpool(call, functions[method], api_request, args, who, token,
-                                                    keep))
+                                                    keep, memo))
 
     return handle
 
