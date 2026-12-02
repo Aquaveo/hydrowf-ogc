@@ -25,7 +25,7 @@ from hydrowf_ogc.uploads import NoUploads, Uploads, uploads_from
 B = "my-bucket"
 UID = "a" * 32
 COPY = "5" * 32
-UP = f"users/{ME}/uploads/{UID}/"
+UP = f"uploads/{ME}/{UID}/"
 DEST = f"users/{ME}/data/alice/region/1.0.0/{COPY}/"
 PERIOD = {"start_datetime": "2020-01-01T00:00:00Z", "end_datetime": "2020-12-31T00:00:00Z"}
 NAMED = {"id": "alice/region", "version": "1.0.0", "title": "My region",
@@ -116,7 +116,7 @@ def test_the_upload_policy_writes_one_prefix_and_deletes_nothing():
     assert listing["Condition"] == {"StringLike": {"s3:prefix": [f"{UP}*"]}}
 
 
-@pytest.mark.parametrize("prefix", ["users/u/uploads/x", "users/*/uploads/x/", "users/u/uploads/?/"])
+@pytest.mark.parametrize("prefix", ["uploads/u/x", "uploads/*/x/", "uploads/u/?/"])
 def test_an_upload_prefix_that_would_widen_the_policy_is_refused(prefix):
     with pytest.raises(ValueError):
         upload_policy(B, prefix)
@@ -125,9 +125,10 @@ def test_an_upload_prefix_that_would_widen_the_policy_is_refused(prefix):
 @pytest.mark.parametrize("owner", ["proto", "service-account-x", "0b9c6f7e1d2a4c3b9e8f7a6b5c4d3e2f",
                                    "0b9c6f7e-1d2a-4c3b-9e8f-7a6b5c4d3e2f-x", "zzzzzzzz-zzzz-zzzz-zzzz-zzzzzzzzzzzz"])
 def test_an_owner_that_isnt_a_uuid_can_neither_start_nor_publish(owner):
-    """The writer's policy pins users/<36 characters>/: any other sub couldn't be written for."""
+    """The writer's policy pins uploads/<36 characters>/ and users/<36 characters>/data/: any other sub
+    couldn't be written for."""
     sts = StubSTS()
-    u = uploads({f"users/{owner}/uploads/{UID}/a.txt": b"x"}, sts=sts, ids=(UID,))
+    u = uploads({f"uploads/{owner}/{UID}/a.txt": b"x"}, sts=sts, ids=(UID,))
     for call in (lambda: u.start(owner), lambda: u.publish(owner, frozenset(), "t", UID, NAMED)):
         with pytest.raises(Unpublishable) as err:
             call()
@@ -136,7 +137,7 @@ def test_an_owner_that_isnt_a_uuid_can_neither_start_nor_publish(owner):
 
 
 def test_an_upper_case_uuid_owner_is_one():
-    assert uploads(ids=(UID,)).start(ME.upper())["prefix"] == f"users/{ME.upper()}/uploads/{UID}/"
+    assert uploads(ids=(UID,)).start(ME.upper())["prefix"] == f"uploads/{ME.upper()}/{UID}/"
 
 
 def test_an_sts_failure_is_issuer_unavailable():
@@ -189,7 +190,7 @@ def test_an_upload_id_that_isnt_one_is_a_404(upload_id):
 
 
 def test_an_empty_or_someone_elses_upload_is_a_404():
-    theirs = {f"users/{SOMEONE}/uploads/{UID}/region.gpkg": b"theirs"}
+    theirs = {f"uploads/{SOMEONE}/{UID}/region.gpkg": b"theirs"}
     for objects in ({}, theirs):
         u = uploads(objects)
         with pytest.raises(Unpublishable) as err:

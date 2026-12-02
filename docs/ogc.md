@@ -434,12 +434,15 @@ A user puts their own data in their space and publishes it as a data lego of the
 ([uploads.py](../src/hydrowf_ogc/uploads.py), hydrowf-core design `user-data.md` 5):
 
 1. `POST /ogc/data/uploads` (a bearer token): `201` with an `upload_id`, the `bucket`, the `prefix`
-   `users/<sub>/uploads/<upload id>/`, the S3 `endpoint` and `region`, and STS keys that may only put (multipart
+   `uploads/<sub>/<upload id>/`, the S3 `endpoint` and `region`, and STS keys that may only put (multipart
    too), get and list under that prefix, for 15 minutes; `Cache-Control: no-store` on every answer that
    carries keys.
 2. The client writes there with any S3 client: one file, or many objects (a Zarr store, Parquet files).
    Object names are plain keys (letters, digits, `-`, `_`, `.`, `/`; no empty, `.` or `..` part): publishing
    refuses an upload holding any other name (`400`), since each name becomes part of a published key.
+   An upload not published is deleted by the bucket at least a day after it was written (hydrowf-deploy's
+   expiry rule on `uploads/`, which also aborts multipart uploads left incomplete; S3 counts from the next
+   midnight UTC): publish within a day.
 3. `POST /ogc/data/uploads/{upload id}/publish` names the lego:
 
    ```json
@@ -496,8 +499,8 @@ is `403` at both routes.
 
 ## Storage quota
 
-Each user's storage is everything under `users/<sub>/`: job outputs (`runs/`), published uploads (`data/`) and
-uploads in progress (`uploads/`), listed with the reader keys (`downloads`) and summed, kept per user for a minute
+Each user's storage is everything under `users/<sub>/`, job outputs (`runs/`) and published uploads (`data/`),
+and their uploads in progress (`uploads/<sub>/`), listed with the reader keys (`downloads`) and summed, kept per user for a minute
 ([quota.py](../src/hydrowf_ogc/quota.py), hydrowf-core design `user-data.md` 6.3). `platform/` has no quota.
 
 ```yaml

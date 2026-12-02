@@ -1,8 +1,8 @@
 """A user's storage and its quota (hydrowf-core design user-data.md 6.3).
 
-Usage is the size of everything under users/<sub>/ (job outputs under runs/, published uploads under data/,
-uploads in progress under uploads/), one listing with the reader summed per part and kept per user for `ttl`
-seconds. platform/ has no quota.
+Usage is the size of everything under users/<sub>/ (job outputs under runs/, published uploads under data/)
+and uploads/<sub>/ (uploads in progress, uploads.py), two listings with the reader summed per part and kept per
+user for `ttl` seconds. platform/ has no quota.
 
 pygeoapi config, under server.manager.connection (needs `downloads`: its lister reads the sizes):
 
@@ -23,9 +23,10 @@ from collections import OrderedDict
 from collections.abc import Callable
 
 from hydrowf_ogc.data import S3_ERRORS, BucketUnavailable
+from hydrowf_ogc.uploads import UPLOADS_PREFIX
 
 GB = 10 ** 9
-PARTS = ("runs", "data", "uploads")       # users/<sub>/<part>/; anything else is "other"
+PARTS = ("runs", "data")                  # users/<sub>/<part>/; anything else there is "other"
 TTL = 60                                   # seconds a user's usage is kept
 MAX_USERS = 4096                           # users whose usage is kept
 
@@ -51,7 +52,8 @@ def quota_bytes(section: object) -> int | None:
 
 
 class Usage:
-    """Each user's bytes under users/<sub>/, by part, listed by `lister` (an S3 client) and kept `ttl` s."""
+    """Each user's bytes under users/<sub>/ by part, and under uploads/<sub>/, listed by `lister` (an S3
+    client) and kept `ttl` s."""
 
     def __init__(self, lister, bucket: str, quota: int | None, ttl: float = TTL,
                  clock: Callable[[], float] = time.monotonic):
@@ -77,16 +79,20 @@ class Usage:
         return dict(usage)
 
     def _list(self, owner: str) -> dict:
-        prefix = f"users/{owner}/"
-        sizes = dict.fromkeys(PARTS + ("other",), 0)
+        sizes = dict.fromkeys(PARTS + ("uploads", "other"), 0)
         try:
-            for page in self.lister.get_paginator("list_objects_v2").paginate(Bucket=self.bucket, Prefix=prefix):
-                for item in page.get("Contents", []):
-                    part = item["Key"][len(prefix):].split("/", 1)[0]
-                    sizes[part if part in PARTS else "other"] += item.get("Size", 0)
+            prefix = f"users/{owner}/"
+            for item in self._objects(prefix):
+                part = item["Key"][len(prefix):].split("/", 1)[0]
+                sizes[part if part in PARTS else "other"] += item.get("Size", 0)
+            sizes["uploads"] = sum(item.get("Size", 0) for item in self._objects(f"{UPLOADS_PREFIX}{owner}/"))
         except S3_ERRORS as err:
             raise BucketUnavailable(str(err)) from err
         return {**sizes, "total": sum(sizes.values()), "quota": self.quota}
+
+    def _objects(self, prefix: str):
+        for page in self.lister.get_paginator("list_objects_v2").paginate(Bucket=self.bucket, Prefix=prefix):
+            yield from page.get("Contents", [])
 
     def room(self, owner: str, over: bool = False) -> None:
         """OverQuota when `owner` is at their quota (`over`: only when past it). Nothing without a quota."""

@@ -15,7 +15,7 @@ DELETE /jobs/{id}/outputs/{step}/{output}: the caller's kept output of a finishe
 of theirs covers it (409: withdraw that instead).
 
 Keys are listed with the presigner's lister (the reader, which may list the whole bucket) and deleted with the
-writer (uploads' S3 client: Delete on users/<UUID>/{uploads,data,runs}/* and platform/*, hydrowf-deploy), a
+writer (uploads' S3 client: Delete on uploads/<UUID>/*, users/<UUID>/{data,runs}/* and platform/*, hydrowf-deploy), a
 page at a time.
 """
 from __future__ import annotations

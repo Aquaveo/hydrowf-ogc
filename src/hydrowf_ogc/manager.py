@@ -144,7 +144,7 @@ def job_of_key(key: str, owner: str) -> str | None:
     parts = key.rstrip("/").split("/")
     if parts[0] == "users":
         return parts[3] if owner and len(parts) >= 6 and parts[1] == owner and parts[2] == "runs" else None
-    if parts[0] == "platform":
+    if parts[0] in ("platform", "uploads"):        # shared data; uploads in progress (never a job's)
         return None
     return parts[0] if len(parts) >= 3 else None
 
