@@ -136,7 +136,7 @@ def test_an_output_in_the_callers_space_of_their_own_job_is_an_input(url):
     f"s3://my-bucket/users/{ME}/runs/job-done/",                                   # a whole job
     f"s3://my-bucket/users/{ME}/runs/job-gone/run/ngen-run/ngen-run.tgz",          # no such job
     f"s3://my-bucket/users/{ME}/data/my-data/1.0.0/s1/x.gpkg",                     # data: not a job's output
-    f"s3://my-bucket/users/{ME}/uploads/up1/x.gpkg",                               # an upload in progress
+    f"s3://my-bucket/uploads/{ME}/up1/x.gpkg",                                     # an upload in progress
     "s3://my-bucket/platform/hydrofabric-gpkg/1.0.0/s1/conus.gpkg",                # platform data
 ])
 def test_any_other_key_in_a_users_space_is_forbidden(url):

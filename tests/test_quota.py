@@ -15,27 +15,31 @@ from hydrowf_ogc.manager import OverQuotaToRun, StorageUnknown, Unpublishable
 from hydrowf_ogc.quota import GB, OverQuota, Usage, quota_bytes
 
 SIZES = {f"users/{ME}/runs/j1/run/out/a.nc": 3 * GB, f"users/{ME}/runs/j1/run/main.log": 1,
-         f"users/{ME}/data/alice/x/1.0.0/c1/f.gpkg": 2 * GB, f"users/{ME}/uploads/u1/part.bin": GB,
+         f"users/{ME}/data/alice/x/1.0.0/c1/f.gpkg": 2 * GB, f"uploads/{ME}/u1/part.bin": GB,
          f"users/{ME}/stray.txt": 7,                                       # not in a part: "other"
          f"users/{ME}x/runs/j9/out": 100 * GB,                             # a sub that only starts like ME's
+         f"uploads/{ME}x/u9/f": 100 * GB, f"uploads/{SOMEONE}/u9/f": 100 * GB,   # others' uploads
          f"users/{SOMEONE}/data/bob/y/1.0.0/c1/f": 100 * GB, "platform/hydrowf/z/1.0.0/c1/f": 100 * GB}
 
 
 class Lister:
-    """list_objects_v2 over an in-memory bucket (key -> size), two keys a page; counts listings."""
+    """list_objects_v2 over an in-memory bucket (key -> size), two keys a page. `listings` counts usage
+    listings (one users/<sub>/ listing each, with its uploads/<sub>/ listing); `prefixes` every prefix listed."""
 
     def __init__(self, sizes):
-        self.sizes, self.listings, self.down = dict(sizes), 0, False
+        self.sizes, self.listings, self.prefixes, self.down = dict(sizes), 0, [], False
+        self.down_under = None             # a prefix whose listing alone fails
 
     def get_paginator(self, name):
         lister = self
 
         class Pages:
             def paginate(self, Bucket, Prefix):
-                lister.listings += 1
+                lister.listings += Prefix.startswith("users/")
+                lister.prefixes.append(Prefix)
                 found = sorted(k for k in lister.sizes if k.startswith(Prefix))
                 for start in range(0, len(found), 2):
-                    if lister.down:
+                    if lister.down or (lister.down_under and Prefix.startswith(lister.down_under)):
                         raise EndpointConnectionError(endpoint_url="http://s3.test")
                     yield {"Contents": [{"Key": k, "Size": lister.sizes[k]} for k in found[start:start + 2]]}
         return Pages()
@@ -57,8 +61,10 @@ def usage(sizes=SIZES, quota=10 * GB, clock=None):
 
 
 def test_usage_is_the_users_space_summed_by_part():
-    assert usage().of(ME) == {"runs": 3 * GB + 1, "data": 2 * GB, "uploads": GB, "other": 7,
-                              "total": 6 * GB + 8, "quota": 10 * GB}
+    u = usage()
+    assert u.of(ME) == {"runs": 3 * GB + 1, "data": 2 * GB, "uploads": GB, "other": 7,
+                        "total": 6 * GB + 8, "quota": 10 * GB}
+    assert u.lister.prefixes == [f"users/{ME}/", f"uploads/{ME}/"]
 
 
 def test_usage_is_kept_for_a_minute_and_forgotten_on_demand():
@@ -82,6 +88,15 @@ def test_a_bucket_that_cant_be_listed_is_never_a_guess_nor_kept():
         u.of(ME)
     u.lister.down = False
     assert u.of(ME)["total"] == 6 * GB + 8
+
+
+def test_uploads_that_cant_be_listed_are_never_left_out():
+    u = usage()
+    u.lister.down_under = "uploads/"
+    with pytest.raises(BucketUnavailable):
+        u.of(ME)                                              # users/ listed fine: no partial answer
+    u.lister.down_under = None
+    assert u.of(ME)["uploads"] == GB
 
 
 @pytest.mark.parametrize("quota, over, refused", [
@@ -249,7 +264,7 @@ def test_deleting_an_output_forgets_the_usage():
 def test_an_upload_written_after_its_keys_is_counted_when_published():
     m = quota_manager(7 * GB)
     as_me(m, "start_upload")                                  # lists 6 GB: kept for a minute
-    m.usage.lister.sizes[f"users/{ME}/uploads/u2/big.bin"] = 2 * GB
+    m.usage.lister.sizes[f"uploads/{ME}/u2/big.bin"] = 2 * GB
     with pytest.raises(Unpublishable) as err:
         as_me(m, "publish_upload", "a" * 32, {"id": "alice/x"})
     assert err.value.status == 413 and m.uploads.calls == ["start"]
