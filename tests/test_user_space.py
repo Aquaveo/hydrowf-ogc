@@ -10,7 +10,7 @@ from test_manager import DONE, INPUTS, ME, MINE, SOMEONE, FakeRuntime, manager, 
 
 from hydrowf_core.adapters.argo_runtime import RunStatus
 from hydrowf_ogc import caller
-from hydrowf_ogc.app import BadKeep, keep_from
+from hydrowf_ogc.app import BadExecution, keep_from
 from hydrowf_ogc.manager import BadExecuteRequest, ForbiddenInput, job_of_key
 
 
@@ -91,7 +91,7 @@ def test_keep_is_read_from_the_execute_body(body, keep):
     json.dumps({"keep": [f"s/o{i}" for i in range(65)]}).encode(),
 ])
 def test_a_keep_that_isnt_a_short_list_of_names_is_refused(body):
-    with pytest.raises(BadKeep):
+    with pytest.raises(BadExecution):
         keep_from(body)
 
 
