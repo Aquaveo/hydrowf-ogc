@@ -655,6 +655,22 @@ Verified earlier through the Tethys portal, with the same manager code:
 | calibration with memory limits on every step | succeeded in 16 min; no step OOMKilled |
 | a workflow with `secondsAfterCompletion: 15` (probe) | deleted by Argo about 40 s after it finished, its objects with it |
 
+User data, end to end (2026-12-02): hydrowf-registry seeded afresh from `registry/legos.yaml`, the bucket's
+uploads expiry rule set (hydrowf-deploy `s3-writer.sh`), clients A (`tool-authors`) and B:
+
+| Request | Answer |
+|---|---|
+| A executes `ngiab-simulation` 0.2.0 keeping `to-cng/cng` | succeeded in 2.5 min; the intermediate `preprocess/` is gone, `run/` and `to-cng/cng/` (143 objects) are there |
+| A publishes `to-cng/cng` public | 201; `hydrowf/ngen-cng@2.0.0` at the output's own key (`…/to-cng/cng/`), its period and bbox from the output's manifest |
+| A dismisses the job | 200; the workflow and the unkept `run/` are gone, the kept 143 objects stay |
+| B `GET /data`, `/data/{lego}` | A's public lego, with its files and links |
+| anonymous `/stac/search` by `ids`, by `bbox` + `datetime`, by `collections` | A's Item (`<ns>:<name>@<version>`); not for a `bbox` elsewhere |
+| B executes `ngiab-rerun` with A's lego's location as `cng` | succeeded in 50 s |
+| B starts an upload, writes, publishes it with `file` | keys for `uploads/<sub>/<id>/` only (another user's upload and `data/` refused); the object carries the `uploads-expire` expiry date; the copy under `users/<sub>/data/…`, nothing left under the upload; A gets 404 on it, it isn't in the anonymous catalog |
+| B leaves an upload unpublished | `/data/usage` counts it under `uploads` once its minute's cache is gone |
+| A deletes the lego | 200, 143 keys deleted; within the snapshot's `ttl` B still sees it and a run on it is accepted, then fails staging (Known gaps); after it, B's run is 403 and the catalog drops it |
+| quota 1 KB: B (1.9 MB) / A (nothing) | 413 with the usage on upload keys and execute / 201 |
+
 ## Known gaps
 
 - **The quota refuses; it doesn't evict.** Over it, a user deletes data or jobs themselves; evicting their oldest
