@@ -379,7 +379,7 @@ it: `404`, as missing data is.
 | Route | Answer |
 |---|---|
 | `GET /ogc/datatypes` | the datatypes the caller may use |
-| `GET /ogc/data[?type=<datatype id>&owner=me]` | data legos the caller may use, by id and version: id, version, title, type, owner, visibility, whether it is kept here (`hosted`), a link (`owner=me` needs a token: `401`; any other `owner` is `400`) |
+| `GET /ogc/data[?type=<datatype id>&owner=me]` | data legos the caller may use, by id and version: id, version, title, type, owner, visibility, whether it is kept here (`hosted`), a link to it and, for public data, to its STAC Item (`rel: item`) (`owner=me` needs a token: `401`; any other `owner` is `400`) |
 | `GET /ogc/data/{ns}/{name}/{version}` | the lego as published, and for one kept here (with `downloads` on) its `files`: path, size and a link each (at most 1000, then `truncated`; `null` when the bucket can't be read) |
 | `GET /ogc/data/{ns}/{name}/{version}/files/{path}` | a `302` to a presigned GET of that file, `no-store`: the address is stable (catalog links don't expire), the signed one isn't |
 | `GET /ogc/data/{ns}/{name}/{version}/credentials` | read keys for its location (as for a job's outputs), `no-store`; a token needed, even for public data, and `downloads` on (to tell an object from a folder) |

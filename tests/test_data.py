@@ -179,6 +179,18 @@ def test_a_summary_links_to_the_lego(client):
     assert (platform["owner"], platform["visibility"], platform["hosted"]) == ("tool-authors", "public", True)
 
 
+def test_public_data_links_its_stac_item(client):              # test_catalog.py follows the link
+    [platform] = [d for d in client.get("/ogc/data").json()["data"] if d["id"] == "hydrowf/conus-region"]
+    [item] = [link for link in platform["links"] if link["rel"] == "item"]
+    assert item == {"rel": "item", "type": "application/geo+json",
+                    "href": f"{URL}/stac/collections/hydrowf:hydrofabric-gpkg/items/hydrowf:conus-region@1.0.0"}
+
+
+def test_data_that_isnt_public_links_no_item(client):
+    mine = [d for d in client.get("/ogc/data?owner=me", headers=auth(ME)).json()["data"] if d["visibility"] != "public"]
+    assert mine and all(link["rel"] != "item" for d in mine for link in d["links"])
+
+
 # ---- one lego
 
 
