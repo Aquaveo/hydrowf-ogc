@@ -151,7 +151,8 @@ pipeline's step order. OGC API - Processes reports a job as a whole; this route 
 statuses are the same words whatever runs the steps (Argo here, an HPC adapter later): `pending`,
 `running`, `successful`, `failed`, `skipped`, `cached`. A step whose outputs were reused (next section but
 one) is `cached`, and the answer's `"cached": {"<step>/<output>": "<id>@<version>"}` names the data lego
-reused for each output; a step only reused steps read from is `skipped`. Any other step the runner never
+reused for each output; a step only reused steps read from is `skipped`. A job that kept outputs (`keep` at
+execute) lists them as `"kept": ["<step>/<output>", ...]`: what it may publish once it has succeeded. Any other step the runner never
 started is `pending` while the job runs and `skipped` once it has finished (a step before it failed). The
 plan comes from the job's pipeline in the registry; a pipeline no longer offered lists only the steps that
 ran.
