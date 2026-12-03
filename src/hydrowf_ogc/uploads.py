@@ -42,6 +42,7 @@ import boto3
 from boto3.exceptions import Boto3Error
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
+from hydrowf_core.models.lego import UPLOADS_PREFIX   # uploads/<sub>/<upload id>/: uploads in progress
 from pydantic import ValidationError
 
 from hydrowf_ogc.credentials import Vendor, keys_from, upload_policy, vendor_of
@@ -58,10 +59,8 @@ UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-
 UPLOAD_FIELDS = {"id", "version", "title", "description", "type", "visibility", "extent", "file", "for"}
 MAX_OBJECTS = 10_000                       # objects one publish copies (a Zarr store of more: a follow-up)
 TOOL_AUTHORS = "tool-authors"              # the Keycloak group that publishes platform data
-# uploads in progress: uploads/<sub>/<upload id>/, outside users/ so one prefix rule expires them
+# UPLOADS_PREFIX (hydrowf-core) is outside users/ so one prefix rule expires uploads never published
 # (hydrowf-deploy s3-writer.sh: at least a day after they were written, abandoned multipart uploads included).
-# hydrowf-core's models/lego.py UPLOADS_PREFIX is the same; import it once the pinned core has it.
-UPLOADS_PREFIX = "uploads/"
 S3_ERRORS = (BotoCoreError, ClientError, Boto3Error)
 
 
