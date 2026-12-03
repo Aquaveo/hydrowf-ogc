@@ -60,7 +60,7 @@ from urllib.parse import urlsplit
 
 import yaml
 from botocore.exceptions import BotoCoreError, ClientError
-from hera.exceptions import NotFound
+from hera.exceptions import InternalServerError, NotFound
 from pydantic import TypeAdapter, ValidationError
 from pygeoapi.process.base import (BaseProcessor, JobNotFoundError, JobResultNotFoundError,
                                    ProcessorExecuteError, UnknownProcessError)
@@ -79,7 +79,8 @@ from hydrowf_ogc.deletes import Eraser, Undeletable, erased, overlaps
 from hydrowf_ogc.downloads import Presigner, TooLarge, clean_key, presigner_from, split_s3_url
 from hydrowf_ogc.processor import PipelineProcessor
 from hydrowf_ogc.publish import Publisher, Unpublishable, publisher_from, stored
-from hydrowf_ogc.quota import GB, OverQuota, Usage, quota_bytes
+from hydrowf_ogc.pause import CHECK_SECONDS, PAUSE_DAYS, Pauser, stop_at
+from hydrowf_ogc.quota import GB, OverQuota, Usage, pause_settings, quota_bytes
 from hydrowf_ogc.registry import LEGO, RegistryError, RegistryProcesses, RemoteRegistry, usable_legos, version_key
 from hydrowf_ogc.uploads import TOOL_AUTHORS, NoUploads, Uploads, uploads_from
 from hydrowf_ogc import data as datalegos
@@ -187,7 +188,19 @@ def format_datetime(value: datetime | None) -> str | None:
     return value.astimezone(timezone.utc).strftime(DATETIME_FORMAT) if value else None
 
 
-def job_dict(run: RunStatus) -> dict:
+def job_message(run: RunStatus, pause_days: float) -> str:
+    """Argo's message, or, for a job paused at the storage quota (pause.py), why and what to do."""
+    if run.suspended and run.paused_since is None:
+        return "pausing at your storage quota: the step at work finishes first; delete data, then resume the job"
+    if run.suspended:
+        return (f"paused at your storage quota: delete data, then resume the job; it is stopped if still paused "
+                f"at {format_datetime(stop_at(run, pause_days))}")
+    if run.stopped:
+        return f"stopped: paused {pause_days:g} days at your storage quota (its kept outputs stay)"
+    return run.message
+
+
+def job_dict(run: RunStatus, pause_days: float = PAUSE_DAYS) -> dict:
     """A pygeoapi job record (the keys pygeoapi.api.processes reads) for one run."""
     times = [t for t in (run.created_at, run.started_at, run.finished_at) if t is not None]
     return {
@@ -195,7 +208,7 @@ def job_dict(run: RunStatus) -> dict:
         "identifier": run.name,
         "process_id": ogc_id(run.pipeline),        # hydrowf:ngiab-simulation (a run from before namespaces: its name)
         "status": STATUS.get(run.phase, JobStatus.accepted).value,   # "" = not picked up yet
-        "message": run.message,
+        "message": job_message(run, pause_days),
         "progress": get_progress(run.progress, succeeded=run.phase == "Succeeded"),
         "mimetype": MIMETYPE,
         "location": None,
@@ -361,6 +374,7 @@ class ArgoManager(BaseManager):
             raise ValueError("quota: a user's usage is listed with the `downloads` keys: set `downloads` too")
         self.usage: Usage | None = manager_def.get("usage") or (
             Usage(self.presigner.lister, self.bucket, quota) if self.presigner else None)
+        self.pause_days, self.check_seconds = pause_settings(argo.get("quota"), PAUSE_DAYS, CHECK_SECONDS)
         # deletes.py: withdraw in the registry, list with the reader (downloads), delete with the writer (uploads)
         self.eraser: Eraser | None = manager_def.get("eraser") or (
             Eraser(self.registry.url, self.uploads.s3, self.presigner.lister, self.bucket)
@@ -649,12 +663,12 @@ class ArgoManager(BaseManager):
         return run
 
     def get_job(self, job_id: str) -> dict:
-        return job_dict(self._run(job_id))
+        return job_dict(self._run(job_id), self.pause_days)
 
     def get_jobs(self, status: JobStatus | None = None, limit: int | None = None,
                  offset: int | None = None) -> dict:
         mine = {caller.OWNER_LABEL: caller.owner()}
-        jobs = [job_dict(run) for run in self.runtime.list(labels=mine)]   # the caller's, newest first
+        jobs = [job_dict(run, self.pause_days) for run in self.runtime.list(labels=mine)]   # newest first
         if status is not None:
             jobs = [job for job in jobs if job["status"] == status.value]
         start = offset or 0
@@ -663,10 +677,11 @@ class ArgoManager(BaseManager):
     def get_job_steps(self, job_id: str) -> dict:
         """{"jobID", "steps": {step: status}} for the caller's job, statuses as STEP_STATUS words, and, when
         outputs were reused, "cached": {"<step>/<output>": "id@version"}, and when it kept any, "kept":
-        ["<step>/<output>", ...] (what publish_output may publish once it succeeds). Every step of the job's pipeline is
-        listed when the pipeline is still offered; a reused step is cached, a step only reused steps read from
-        skipped, and any other step the runner never started is pending while the job runs, and skipped once
-        it has finished (a step before it failed)."""
+        ["<step>/<output>", ...] (what publish_output may publish once it succeeds), and while it is paused at
+        the storage quota, "paused": {"since", "until"} (null until the step at work finishes). Every step of
+        the job's pipeline is listed when the pipeline is still offered; a reused step is cached, a step only
+        reused steps read from skipped, and any other step the runner never started is pending while the job
+        runs, and skipped once it has finished (a step before it failed)."""
         run = self._run(job_id)
         found = self.pipeline_legos(run.pipeline, run.labels.get("hydrowf/version", ""))
         planned = [step.name for step in found[0].steps] if found else []
@@ -678,8 +693,41 @@ class ArgoManager(BaseManager):
         steps.update({name: STEP_STATUS.get(phase, "pending") for name, phase in run.steps.items()
                       if name not in steps})                      # planned unknown: the registry wasn't read
         steps.update({name: word for name, word in not_run.items() if name not in steps})
+        paused = {"since": format_datetime(run.paused_since),
+                  "until": format_datetime(stop_at(run, self.pause_days))} if run.suspended else None
         return {"jobID": job_id, "steps": steps, **({"cached": dict(run.cached)} if run.cached else {}),
-                **({"kept": list(run.keep)} if run.keep else {})}
+                **({"kept": list(run.keep)} if run.keep else {}), **({"paused": paused} if paused else {})}
+
+    def pauser(self) -> Pauser | None:
+        """The storage quota's watcher (pause.py); None without a quota."""
+        if self.usage is None or self.usage.quota is None:
+            return None
+        return Pauser(self.runtime, self.usage, self.pause_days)
+
+    def resume_job(self, job_id: str) -> dict:
+        """Resume the caller's job paused at the storage quota, at its next step. Unpublishable: 409 when it
+        isn't paused (or this service has no quota: nothing it paused), 413 (with the usage) while the caller is
+        still at the quota, read afresh, 503 when the bucket can't be listed. Argo can't say who suspended a job:
+        with a quota, the owner may resume one an operator suspended too."""
+        run = self._run(job_id)
+        if not run.suspended or self.usage is None or self.usage.quota is None:
+            raise Unpublishable(409, f"job {job_id} is {run.phase}, not paused at the storage quota")
+        self.usage.forget(caller.owner())          # what they deleted since the last listing counts
+        try:
+            self.usage.room(caller.owner())
+        except OverQuota as err:
+            raise Unpublishable(413, {"error": f"{err} ({usage_text(err.usage)}): delete data to resume it",
+                                      "usage": err.usage}) from err
+        except BucketUnavailable as err:
+            raise Unpublishable(503, "your storage can't be read right now") from err
+        with job_lookup(job_id):                   # dismissed meanwhile: a 404
+            try:
+                self.runtime.resume(job_id)
+            except InternalServerError as err:     # Argo refuses a run that has finished (stopped meanwhile)
+                if not self.runtime.status(job_id).finished:
+                    raise
+                raise Unpublishable(409, f"job {job_id} has finished, not paused") from err
+        return {"jobID": job_id, "status": JobStatus.running.value}
 
     def get_job_result(self, job_id: str) -> tuple[str, Any]:
         """A link per output (result_link); a directory output whose data lego is `driver: stac` with
