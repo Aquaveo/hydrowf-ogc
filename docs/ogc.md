@@ -123,6 +123,7 @@ describes and runs their private pipelines too; nobody else does.
 | `/ogc/jobs/{id}` | DELETE | a bearer token; the owner's job only |
 | `/ogc/jobs/{id}/outputs/{step}/{output}` | DELETE | a bearer token; the owner's kept output, never published |
 | `/ogc/data/{ns}/{name}/{version}` | DELETE | a bearer token; whoever the registry lets withdraw it |
+| `/ogc/jobs/{id}/resume` | POST | a bearer token; the owner's job paused at the storage quota |
 | `/ogc/data/usage` | GET | a bearer token; the caller's own storage |
 | `/ogc/stac`, `/ogc/stac/conformance`, `/ogc/stac/collections[/{id}[/items[/{item}]]]`, `/ogc/stac/search` | GET (search: POST too) | anyone: public data; with a token, the caller's own too |
 
@@ -507,7 +508,7 @@ and their uploads in progress (`uploads/<sub>/`), listed with the reader keys (`
 ([quota.py](../src/hydrowf_ogc/quota.py), hydrowf-core design `user-data.md` 6.3). `platform/` has no quota.
 
 ```yaml
-quota: {gb: 50}        # under server.manager.connection; needs `downloads` (startup fails without it)
+quota: {gb: 50, pause_days: 2, check_seconds: 30}   # under server.manager.connection; needs `downloads`
 ```
 
 - `GET /ogc/data/usage` (a bearer token): `{runs, data, uploads, other, total, quota}` in bytes (`quota` is
@@ -521,6 +522,26 @@ quota: {gb: 50}        # under server.manager.connection; needs `downloads` (sta
   lists again (a dismissed job's outputs count until Argo's artifact GC removes them); publishing an upload checks
   a fresh listing, since the upload was written after any kept one. `Cache-Control: private, no-store` on the
   usage answer.
+
+**Running jobs pause at the quota** ([pause.py](../src/hydrowf_ogc/pause.py)); no data is deleted to make room.
+A step can write past the quota, so every `check_seconds` (30) the service lists the running jobs and, for each
+owner with one not yet paused, reads their usage (up to a minute old): at or over the quota, each of their
+running jobs is suspended in Argo. The step at work finishes and uploads; no new step starts; nothing is
+collected.
+
+- `GET /ogc/jobs/{id}`: still `running`, its `message` says `"pausing at your storage quota: …"` while the step
+  at work finishes, then `"paused at your storage quota: delete data, then resume the job; it is stopped if
+  still paused at <until>"`. `GET /ogc/jobs/{id}/steps` adds `"paused": {"since", "until"}` (`null` until the
+  step at work finishes).
+- `POST /ogc/jobs/{id}/resume` (a bearer token, the owner's job): `200 {"jobID", "status": "running"}`, the job
+  carries on at its next step, nothing rerun. `409` if it isn't paused, `413` with the usage while the owner is
+  still at the quota (listed afresh), `503` when the bucket can't be listed, `404` for a job not theirs.
+- A job paused `pause_days` (2) since it went idle (core's `RunStatus.paused_since`) is stopped: `failed`, with
+  `"stopped: paused 2 days at your storage quota (its kept outputs stay)"`; its other outputs go as for any
+  finished job. Stop is used for nothing else here (dismissing a job terminates it).
+- Each replica runs the check; pausing a paused job or stopping a stopped one changes nothing. A usage kept as
+  "at the quota" is listed afresh before anything is paused (it may predate a resume another replica allowed).
+  A bucket that can't be listed pauses nothing (checked again next time).
 
 ## Deleting data
 
@@ -676,8 +697,13 @@ uploads expiry rule set (hydrowf-deploy `s3-writer.sh`), clients A (`tool-author
 
 ## Known gaps
 
-- **The quota refuses; it doesn't evict.** Over it, a user deletes data or jobs themselves; evicting their oldest
-  finished jobs (never running ones, or one a run reads) is a follow-up. Upload keys don't bound an upload's size,
+- **A paused job's clock can start early.** Argo records no time for a suspend: the clock starts when the job
+  went idle. A job that waited in Argo's queue (no step started) counts from its creation, so one queued over
+  `pause_days` is stopped at the next check after it is paused. Argo can't say who suspended a job either: with
+  a quota, an owner may resume a job an operator suspended (without one, resume refuses every job).
+- **The quota never deletes.** Over it, a user deletes data or jobs themselves, and their running jobs pause until
+  they resume them (or are stopped after `pause_days`). A step can end past the quota: sizes are only known once it
+  uploads, and the check runs every `check_seconds`. Upload keys don't bound an upload's size,
   so one upload can pass the quota; it is counted once written, and publishing it is then refused until the
   uploads expiry rule removes it. Usage is a listing of the user's whole space: a minute old at most, and one
   request per 1000 objects when it is read again.

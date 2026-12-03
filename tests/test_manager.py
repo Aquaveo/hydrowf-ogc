@@ -4,6 +4,7 @@ import contextvars
 import io
 import json
 import re
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -14,7 +15,7 @@ from hera.exceptions import NotFound
 from pygeoapi.process.base import JobNotFoundError, JobResultNotFoundError
 from pygeoapi.util import JobStatus
 
-from hydrowf_core.adapters.argo_runtime import RunStatus, pipeline_of
+from hydrowf_core.adapters.argo_runtime import STOPPED, RunStatus, pipeline_of
 from hydrowf_ogc import caller
 from hydrowf_ogc.downloads import Presigner
 from hydrowf_ogc.manager import (ArgoManager, BadExecuteRequest, ForbiddenInput, job_dict, keep_days,
@@ -48,6 +49,7 @@ class FakeRuntime:
         self.runs = {run.name: run for run in runs}
         self.out = outputs or {}
         self.submitted = []
+        self.changes = []                     # every suspend, resume and stop, in order
 
     def submit(self, workflow):
         self.submitted.append(workflow)
@@ -75,6 +77,19 @@ class FakeRuntime:
     def delete(self, name):
         if self.runs.pop(name, None) is None:
             raise NotFound(name)
+
+    def suspend(self, name):
+        self.changes.append(("suspend", name))
+        self.runs[name] = replace(self.status(name), suspended=True)
+
+    def resume(self, name):
+        self.changes.append(("resume", name))
+        self.runs[name] = replace(self.status(name), suspended=False, paused_since=None)
+
+    def stop(self, name):
+        self.changes.append(("stop", name))
+        self.runs[name] = replace(self.status(name), phase="Failed", message=STOPPED, suspended=False,
+                                  paused_since=None)
 
 
 def manager(runtime=None, presigner=None, **connection):

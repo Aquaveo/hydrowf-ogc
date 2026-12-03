@@ -6,7 +6,7 @@ user for `ttl` seconds. platform/ has no quota.
 
 pygeoapi config, under server.manager.connection (needs `downloads`: its lister reads the sizes):
 
-    quota: {gb: 50}
+    quota: {gb: 50, pause_days: 2, check_seconds: 30}     # the last two: pause.py's watcher (defaults)
 
 Over it, new upload keys and executions are refused (413, with the usage); so is publishing an upload while
 past it (the upload is already counted: publishing moves it to data/, it adds nothing), checked on a fresh
@@ -22,6 +22,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Callable
 
+from hydrowf_core.adapters.argo import MAX_KEEP_DAYS
 from hydrowf_ogc.data import S3_ERRORS, BucketUnavailable
 from hydrowf_ogc.uploads import UPLOADS_PREFIX
 
@@ -39,16 +40,36 @@ class OverQuota(Exception):
         self.usage = usage
 
 
+KEYS = {"gb", "pause_days", "check_seconds"}
+
+
+def positive(value: object) -> bool:
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value) and value > 0
+
+
 def quota_bytes(section: object) -> int | None:
-    """The config's quota.gb in bytes; None without a section. ValueError when it isn't {gb: <a number > 0>}."""
+    """The config's quota.gb in bytes; None without a section. ValueError when it isn't {gb: <a number > 0>},
+    with pause_days and check_seconds (pause_settings) the only other keys."""
     if section is None:
         return None
-    gb = section.get("gb") if isinstance(section, dict) and set(section) == {"gb"} else None
-    if isinstance(gb, bool) or not isinstance(gb, (int, float)) or not math.isfinite(gb) or gb <= 0:
+    gb = section.get("gb") if isinstance(section, dict) and "gb" in section and set(section) <= KEYS else None
+    if not positive(gb):
         raise ValueError(f"quota: {section!r} is not {{gb: <a number of GB above 0>}}")
     if int(gb * GB) < 1:
         raise ValueError(f"quota: {section!r} is less than a byte")
     return int(gb * GB)
+
+
+def pause_settings(section: object, pause_days: float, check_seconds: float) -> tuple[float, float]:
+    """The config's quota.pause_days and quota.check_seconds (pause.py), each defaulting to the given one; a
+    section quota_bytes accepts. ValueError unless pause_days is above 0 and at most MAX_KEEP_DAYS (a stop time
+    a datetime can hold), and check_seconds at least 1 (not a busy loop against Argo)."""
+    section = section if isinstance(section, dict) else {}
+    days, every = section.get("pause_days", pause_days), section.get("check_seconds", check_seconds)
+    if not (positive(days) and days <= MAX_KEEP_DAYS and positive(every) and every >= 1):
+        raise ValueError(f"quota: pause_days is a number of days above 0 up to {MAX_KEEP_DAYS} and check_seconds "
+                         f"one of seconds from 1, not {days!r} and {every!r}")
+    return days, every
 
 
 class Usage:

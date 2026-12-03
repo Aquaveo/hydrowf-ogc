@@ -14,6 +14,7 @@ pygeoapi builds every link as server.url + "/processes":
     GET    /jobs/{id}/credentials                                    read keys for their job's outputs (no-store)
     GET    /jobs/{id}/steps                                          each step's status in their job
     POST   /jobs/{id}/outputs/{step}/{output}/publish                a kept output as a data lego of theirs
+    POST   /jobs/{id}/resume                                         their job paused at the storage quota
     GET    /datatypes  /data[?type=&owner=me]  /data/{ns}/{name}/{v}  open: public data; their own with a token
     GET    /data/{ns}/{name}/{v}/files/{path}                        a 302 to a presigned GET of that file
     GET    /data/{ns}/{name}/{v}/credentials                         read keys for its location (no-store)
@@ -21,7 +22,8 @@ pygeoapi builds every link as server.url + "/processes":
     POST   /data/uploads/{id}/publish                                their upload as a data lego of theirs
     DELETE /jobs/{id}
 
-API and its manager are built once, at startup (a bad manager config stops the service there).
+API and its manager are built once, at startup (a bad manager config stops the service there). With a
+storage quota, the service also runs the quota's watcher (pause.py) from startup to shutdown.
 A request is authenticated before anything else is read; only a POST's body is read at all, counted as
 it streams in and refused past MAX_BODY bytes (no header is trusted for its size). Every request
 runs pygeoapi's handler in a worker thread, as the token's owner (hydrowf_ogc.caller): the
@@ -37,7 +39,7 @@ import copy
 import json
 import logging
 import re
-from contextlib import aclosing
+from contextlib import aclosing, asynccontextmanager
 from collections.abc import Callable
 from http import HTTPStatus
 from urllib.parse import urlparse
@@ -60,6 +62,7 @@ from hydrowf_ogc.caller import acting_as, owner_from
 from hydrowf_ogc.caller import identity as caller_identity
 from hydrowf_ogc.credentials import IssuerUnavailable
 from hydrowf_ogc.deletes import Undeletable
+from hydrowf_ogc import pause
 from hydrowf_ogc.manager import CredentialsUnavailable, Unpublishable
 from hydrowf_ogc.data import BucketUnavailable, NeedsToken, NoData
 from hydrowf_ogc.registry import RegistryError
@@ -260,6 +263,18 @@ def job_publish(api: API, api_request: APIRequest, job_id: str, step: str, outpu
     except Unpublishable as err:
         message = err.message if isinstance(err.message, dict) else {"error": err.message}
         return headers, err.status, message
+
+
+def job_resume(api: API, api_request: APIRequest, job_id: str) -> Result:
+    """POST /jobs/{id}/resume: the caller's job paused at the storage quota carries on (ArgoManager.resume_job).
+    Not pygeoapi's. 200, or 404, 409 (not paused), 413 (still at the quota, with the usage) or 503."""
+    headers = {"Content-Type": "application/json"}
+    try:
+        return headers, HTTPStatus.OK, api.manager.resume_job(job_id)
+    except JobNotFoundError as err:
+        return headers, HTTPStatus.NOT_FOUND, {"error": str(err)}
+    except Unpublishable as err:
+        return headers, err.status, err.message if isinstance(err.message, dict) else {"error": err.message}
 
 
 def upload_start(api: API, api_request: APIRequest) -> Result:
@@ -543,7 +558,17 @@ def create_app(config: dict, openapi: dict, bearer: BearerAuth | None) -> Starle
         return Route(f"{prefix}/stac{path}", stac_route(endpoint(api, bearer, functions, True), methods),
                      methods=[*methods, "OPTIONS"])
 
-    app = Starlette(routes=[
+    @asynccontextmanager
+    async def lifespan(app: Starlette):
+        pauser = api.manager.pauser()
+        done = pause.start(pauser, api.manager.check_seconds) if pauser else None
+        try:
+            yield
+        finally:
+            if done:
+                done.set()
+
+    app = Starlette(lifespan=lifespan, routes=[
         route("", {"GET": core_api.landing_page}, open_reads=True),
         route("/conformance", {"GET": core_api.conformance}, open_reads=True),
         route("/openapi", {"GET": core_api.openapi_}, open_reads=True),
@@ -559,6 +584,7 @@ def create_app(config: dict, openapi: dict, bearer: BearerAuth | None) -> Starle
         route("/jobs/{job_id}/steps", {"GET": job_steps}),
         route("/jobs/{job_id}/outputs/{step}/{output}", {"DELETE": job_output_delete}),
         route("/jobs/{job_id}/outputs/{step}/{output}/publish", {"POST": job_publish}),
+        route("/jobs/{job_id}/resume", {"POST": job_resume}),
         # Data legos: public ones open to anyone, a caller's own with their token (data.py)
         route("/datatypes", {"GET": data_types}, open_reads=True),
         route("/data", {"GET": data_list}, open_reads=True),
