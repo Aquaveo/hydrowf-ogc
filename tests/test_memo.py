@@ -287,6 +287,20 @@ def test_a_reused_pipeline_output_links_the_lego_it_reused():
     assert results == {"counts": {"data": "bob/counts@1.0.0", "href": f"s3://my-bucket/{COUNTS['location']}"}}
 
 
+@pytest.mark.parametrize("visibility", ["public", "owner"])
+def test_a_reused_output_published_after_the_callers_view_was_read_is_found(visibility):
+    # execute reads the registry now, so a run reuses data published a moment ago; results read the caller's view
+    # (up to ttl old): one that doesn't hold it yet asks the registry now, instead of calling it withdrawn
+    fake = registry_with()
+    run = reused_run(cached_outputs={"counts": "alice/counts@1.0.0"})
+    m = manager_for(fake, StepRuntime([run]))
+    assert "error" in m.get_job_result(JOB)[1]["counts"]          # the view is read, without the lego
+    mine = kept("alice/counts", "count", "counts", "b" * 64, visibility=visibility)
+    fake.public.append(mine) if visibility == "public" else fake.own[ME].append(mine)
+    results = m.get_job_result(JOB)[1]
+    assert results["counts"] == {"data": "alice/counts@1.0.0", "href": f"s3://my-bucket/{mine['location']}"}
+
+
 def test_a_reused_output_withdrawn_since_says_so():
     run = reused_run(cached_outputs={"counts": "bob/counts@1.0.0"})
     results = manager_for(registry_with(), StepRuntime([run])).get_job_result(JOB)[1]

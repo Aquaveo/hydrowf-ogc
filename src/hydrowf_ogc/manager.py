@@ -707,7 +707,7 @@ class ArgoManager(BaseManager):
         lego_id, _, version = ref.rpartition("@")
         try:
             legos = self._legos()
-            lego = datalegos.find(legos, lego_id, version)
+            lego = self._reused_lego(legos, lego_id, version)
         except (RegistryError, NoData) as err:
             if isinstance(err, RegistryError):
                 LOGGER.warning("results of %s: the registry can't be read: %s", run.name, err)
@@ -723,6 +723,18 @@ class ArgoManager(BaseManager):
                 and isinstance(datatype.storage, StacStorage) and datatype.storage.item_from):
             answer.update(self.item_for(run, name, url, datatype))
         return answer
+
+    def _reused_lego(self, legos: list[Lego], lego_id: str, version: str) -> DataLego:
+        """Data lego `lego_id`@`version` among `legos` (the caller's view, up to `ttl` old), else as the registry
+        holds it now: one published since the view was read, which a run reuses at once (execute reads the
+        registry now too). NoData for one withdrawn (data_now leaves it out) or not the caller's to use."""
+        try:
+            return datalegos.find(legos, lego_id, version)
+        except NoData:
+            owner, token = caller.identity()
+            if not token:
+                raise
+            return datalegos.find(usable_legos(self.registry.data_now(token), owner), lego_id, version)
 
     def publish_output(self, job_id: str, step: str, output: str, request: object) -> dict:
         """Publish the caller's kept step output `step`/`output` of job `job_id` as a data lego of theirs
