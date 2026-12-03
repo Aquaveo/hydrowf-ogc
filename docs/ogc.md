@@ -314,8 +314,10 @@ A `memo` that isn't `true` or `false` is `400`, and nothing runs. A registry tha
 runs every step (logged), unless a step names a data lego: that is still `503`.
 
 A reused pipeline output's result is `{"data": "<id>@<version>", ...}` with the lego's own links (and STAC
-`item`, typed by the lego's datatype). Results read the registry snapshot (up to `ttl` old), so a lego withdrawn
-since says so in `error` once the snapshot has caught up. `GET /ogc/jobs/{id}/credentials` covers only the
+`item`, typed by the lego's datatype). Results look the lego up in the caller's registry snapshot (up to `ttl`
+old), and in the registry itself when the snapshot doesn't hold it yet: a run reuses data published a moment ago,
+since execute reads the registry now. A lego withdrawn since says so in `error` once the snapshot has caught up.
+`GET /ogc/jobs/{id}/credentials` covers only the
 outputs the job wrote; read keys for a reused one come with its data
 (`GET /ogc/data/{ns}/{name}/{version}/credentials`, named in the job's steps under `cached`).
 
