@@ -51,7 +51,7 @@ def valid(document: dict, kind: str) -> dict:
     return document
 
 
-# ---- the data: a public upload with a manifest, a one-file lego, external data, a private folder
+# ---- the data: a public upload with a manifest, a one-file entry, external data, a private folder
 
 GPKG = {"id": "hydrowf/hydrofabric-gpkg", "version": "1.0.0"}
 UPLOAD_DIR = f"users/{ME}/data/alice/basin/1.0.0/c1/"
@@ -90,7 +90,7 @@ class ManifestPresigner(FakePresigner):
         super().__init__(objects)
         self.contents, self.reads = contents, 0
 
-    refused: set = set()                                   # keys answered 403 (one lego's, not the bucket's)
+    refused: set = set()                                   # keys answered 403 (one entry's, not the bucket's)
 
     def get_object(self, Bucket, Key, Range=None):
         self._call("get")
@@ -119,7 +119,7 @@ def presigner():
 def client(registry, presigner, monkeypatch):
     monkeypatch.setenv("PYGEOAPI_CONFIG", str(CONFIG))
     monkeypatch.setenv("PYGEOAPI_SERVER_URL", URL)
-    monkeypatch.setenv("HYDROWF_REGISTRY", str(REPO / "registry" / "legos.yaml"))
+    monkeypatch.setenv("HYDROWF_REGISTRY", str(REPO / "registry" / "entries.yaml"))
     monkeypatch.delenv("HYDROWF_REGISTRY_URL", raising=False)
     config = get_config()
     manager = config["server"]["manager"]
@@ -192,9 +192,9 @@ def test_a_hosted_items_assets_come_from_its_manifest(client):
     assert assets["manifest.json"]["roles"] == ["metadata"]
 
 
-def test_a_public_legos_item_link_in_data_answers_with_its_item(client):
-    [lego] = [d for d in client.get("/ogc/data").json()["data"] if d["id"] == "hydrowf/conus-region"]
-    [link] = [link for link in lego["links"] if link["rel"] == "item"]
+def test_a_public_entries_item_link_in_data_answers_with_its_item(client):
+    [entry] = [d for d in client.get("/ogc/data").json()["data"] if d["id"] == "hydrowf/conus-region"]
+    [link] = [link for link in entry["links"] if link["rel"] == "item"]
     found = client.get(link["href"].removeprefix(URL.removesuffix("/ogc")))
     assert found.status_code == 200 and valid(found.json(), "item")["id"] == "hydrowf:conus-region@1.0.0"
 
@@ -297,7 +297,7 @@ def test_an_unreachable_bucket_serves_items_from_their_extent_and_is_left_alone_
     found = client.get("/ogc/stac/collections/hydrowf:hydrofabric-gpkg/items/alice:basin@1.0.0").json()
     assert valid(found, "item")["assets"] == {} and "bbox" not in found          # extent: a period, no place
     asked = len(presigner.calls)
-    assert asked == 1                                     # one failure: the other legos weren't asked
+    assert asked == 1                                     # one failure: the other entries weren't asked
     presigner.down = False
     client.get("/ogc/stac/search")
     assert len(presigner.calls) == asked                  # backing off: nothing asked
@@ -321,10 +321,10 @@ def test_any_origin_may_read_the_catalog(client):
     assert preflight.status_code == 204 and "POST" in preflight.headers["Access-Control-Allow-Methods"]
 
 
-# ---- review: one bad lego, other callers, paging, preflights, spec details
+# ---- review: one bad entry, other callers, paging, preflights, spec details
 
 
-def test_a_lego_whose_time_utc_cant_say_is_left_out_not_the_catalog(client, registry):
+def test_a_entry_whose_time_utc_cant_say_is_left_out_not_the_catalog(client, registry):
     registry.public.append({**REMOTE, "id": "bob/edge", "extent": {"start_datetime": "0001-01-01T00:00:00+01:00",
                                                                    "end_datetime": "0001-01-01T00:00:00+01:00"}})
     found = search(client, limit=1000)
@@ -414,7 +414,7 @@ def test_contents_are_kept_least_recently_used_first():
     assert cache.get(("a", "1", "x")) is NOTHING and cache.get(("b", "1", "x")) is None
 
 
-def test_one_legos_refused_keys_leave_only_it_waiting(client, presigner):
+def test_one_entries_refused_keys_leave_only_it_waiting(client, presigner):
     presigner.refused = {UPLOAD_DIR + "manifest.json"}
     client.get("/ogc/stac/search")
     draft = search(client, ME_HEADERS, ids="alice:draft@1.0.0")["features"][0]
@@ -430,7 +430,7 @@ def test_an_unexpected_error_is_a_500_a_browser_can_read(client, monkeypatch):
     assert response.status_code == 500 and response.headers["Access-Control-Allow-Origin"] == "*"
 
 
-def test_a_lego_left_out_is_logged_once(client, registry, caplog):
+def test_a_entry_left_out_is_logged_once(client, registry, caplog):
     registry.public.append({**REMOTE, "id": "bob/edge", "extent": {"start_datetime": "0001-01-01T00:00:00+01:00",
                                                                    "end_datetime": "0001-01-01T00:00:00+01:00"}})
     client.get("/ogc/stac/search")
@@ -460,7 +460,7 @@ def test_a_preflight_allows_the_headers_a_browser_asks_for(client, requested, al
     assert preflight.headers["Vary"] == "Access-Control-Request-Headers"
 
 
-def test_an_item_links_its_lego_as_what_describes_it_not_as_another_stac_form(client):
+def test_an_item_links_its_entry_as_what_describes_it_not_as_another_stac_form(client):
     found = client.get(f"{GPKG_PATH}/items/alice:basin@1.0.0").json()
     rels = {link["rel"]: link["href"] for link in found["links"]}
     assert rels["describedby"] == f"{URL}/data/alice/basin/1.0.0" and "alternate" not in rels

@@ -1,9 +1,9 @@
-"""Publishing a job's kept output as a data lego in hydrowf-registry, for the job's owner.
+"""Publishing a job's kept output as a data source in hydrowf-registry, for the job's owner.
 
 The registry takes `produced_by` (the job step that wrote the bytes, which memoization will trust) only from
 this service: next to the user's token it sends its own, a Keycloak client-credentials token of its service
 account (realm role produced-by-writer), in X-Hydrowf-Service-Token (hydrowf-registry README). The user's
-token still decides whose the lego is: its namespace and its location under users/<sub>/.
+token still decides whose the entry is: its namespace and its location under users/<sub>/.
 
 pygeoapi config, under server.manager.connection (with `registry`, whose URL it posts to):
 
@@ -30,11 +30,11 @@ from urllib.parse import urlencode, urlsplit
 from hydrowf_ogc.registry import DEADLINE, TIMEOUT, _Watchdog
 
 LOGGER = logging.getLogger(__name__)
-MAX_ANSWER = 1024 * 1024                   # bytes: a stored lego, or a registry's problems
+MAX_ANSWER = 1024 * 1024                   # bytes: a stored entry, or a registry's problems
 EARLY = 30                                 # seconds before a service token expires that a new one is fetched
 
 
-# Registry refusals, mostly of the user's lego (logged too: a 403 can also be this service's role or azp).
+# Registry refusals, mostly of the user's entry (logged too: a 403 can also be this service's role or azp).
 PASSED_THROUGH = {403, 409, 422}
 
 
@@ -43,8 +43,8 @@ class PublishUnavailable(Exception):
 
 
 class Unpublishable(Exception):
-    """A lego can't be published as asked: `status` (404 nothing to publish, 400 a bad request, 403 not
-    theirs to publish, 422 a lego core refuses; the registry's 403, 409 or 422 as it said them; 503 the
+    """An entry can't be published as asked: `status` (404 nothing to publish, 400 a bad request, 403 not
+    theirs to publish, 422 an entry core refuses; the registry's 403, 409 or 422 as it said them; 503 the
     registry, Keycloak or the bucket can't be reached or refuse this service; 502 any other registry answer)
     and what to say."""
 
@@ -60,7 +60,7 @@ def post(url: str, body: bytes, headers: dict[str, str]) -> tuple[int, object]:
 
 def request(method: str, url: str, body: bytes | None, headers: dict[str, str]) -> tuple[int, object]:
     """(status, JSON answer or text) of one `method` request to `url`: http(s) only, no redirect followed, no proxy,
-    bounded by MAX_ANSWER bytes, and in time as fetch_legos is: connecting (DNS, TCP, TLS) by the system
+    bounded by MAX_ANSWER bytes, and in time as fetch_entries is: connecting (DNS, TCP, TLS) by the system
     resolver and TIMEOUT per address and for the handshake; from then on, sending the request and reading
     the answer is cut at DEADLINE seconds by the registry module's watchdog (a server sending a byte at a
     time can't hold a request, nor the service token's lock, for longer), and a connect that ends past the
@@ -141,32 +141,32 @@ class ServiceToken:
 
 
 class Publisher:
-    """Posts a data lego to the registry for a user: their token and this service's (`service`)."""
+    """Posts a data source to the registry for a user: their token and this service's (`service`)."""
 
     def __init__(self, registry_url: str, service: ServiceToken, send: Callable[..., tuple] = post):
         self.registry_url, self.service, self._send = registry_url.rstrip("/"), service, send
 
-    def publish(self, lego: dict, user_token: str) -> tuple[int, object]:
-        """The registry's (status, answer) for POST /legos: 201 and the stored lego, or its refusal as is
+    def publish(self, entry: dict, user_token: str) -> tuple[int, object]:
+        """The registry's (status, answer) for POST /entries: 201 and the stored entry, or its refusal as is
         (what reaches the client is the manager's choice). A 401 stores nothing: the service token is
         dropped (revoked, or Keycloak's keys rotated) and the POST sent once more with a new one."""
-        body = json.dumps(lego).encode()
+        body = json.dumps(entry).encode()
         for attempt in (1, 2):
             headers = {"Content-Type": "application/json", "Accept": "application/json",
                        "Authorization": f"Bearer {user_token}", "X-Hydrowf-Service-Token": self.service.get()}
-            status, answer = self._send(f"{self.registry_url}/legos", body, headers)
+            status, answer = self._send(f"{self.registry_url}/entries", body, headers)
             if status != 401 or attempt == 2:
                 return status, answer
             self.service.clear()
         raise AssertionError("unreachable")
 
 
-def stored(publisher: Publisher, lego: dict, user_token: str | None, what: str) -> dict:
-    """The lego the registry stored for the user (201), or Unpublishable: only its refusals of the lego
+def stored(publisher: Publisher, entry: dict, user_token: str | None, what: str) -> dict:
+    """The entry the registry stored for the user (201), or Unpublishable: only its refusals of the entry
     (PASSED_THROUGH, its JSON) reach the client as it said them; anything else is generic, and logged with
     `what` (e.g. "publishing run/out of job j")."""
     try:
-        status, answer = publisher.publish(lego, user_token or "")
+        status, answer = publisher.publish(entry, user_token or "")
     except PublishUnavailable as err:
         LOGGER.warning("%s: %s", what, err)
         raise Unpublishable(503, "the registry can't take it right now") from err

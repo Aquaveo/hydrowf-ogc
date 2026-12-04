@@ -59,7 +59,7 @@ def client(runtime, monkeypatch):
     """The service as app_from_env builds it from the shipped config, with bearer tokens on."""
     monkeypatch.setenv("PYGEOAPI_CONFIG", str(CONFIG))
     monkeypatch.setenv("PYGEOAPI_SERVER_URL", URL)
-    monkeypatch.setenv("HYDROWF_REGISTRY", str(REPO / "registry" / "legos.yaml"))
+    monkeypatch.setenv("HYDROWF_REGISTRY", str(REPO / "registry" / "entries.yaml"))
     config = get_config()
     config["server"]["manager"]["runtime"] = runtime              # ArgoManager takes a runtime from its config
     openapi = yaml.safe_load(generate_openapi_document(CONFIG, "yaml"))
@@ -288,7 +288,7 @@ def test_a_bad_token_gets_the_invalid_token_challenge(client):
 def test_the_openapi_document_names_the_running_url(monkeypatch):
     monkeypatch.setenv("PYGEOAPI_CONFIG", str(CONFIG))
     monkeypatch.setenv("PYGEOAPI_SERVER_URL", "https://hydrowf.example/ogc")
-    monkeypatch.setenv("HYDROWF_REGISTRY", str(REPO / "registry" / "legos.yaml"))
+    monkeypatch.setenv("HYDROWF_REGISTRY", str(REPO / "registry" / "entries.yaml"))
     monkeypatch.delenv("HYDROWF_OIDC_ISSUER", raising=False)
     app = service.app_from_env()
     assert app.state.api.openapi["servers"][0]["url"] == "https://hydrowf.example/ogc"

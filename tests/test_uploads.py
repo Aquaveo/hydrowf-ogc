@@ -1,4 +1,4 @@
-"""Uploads: write keys for one upload, and publishing it as a data lego (hydrowf-core design user-data.md 5)."""
+"""Uploads: write keys for one upload, and publishing it as a data source (hydrowf-core design user-data.md 5)."""
 import copy
 import io
 import json
@@ -151,9 +151,9 @@ def test_an_sts_failure_is_issuer_unavailable():
 def test_a_published_upload_is_copied_under_data_published_and_removed():
     u = uploads(upload_with(**{"region.gpkg": b"gpkg", "meta/a.json": b"{}"}))
     answer = publish(u, {**NAMED, "file": "region.gpkg", "visibility": "public", "extent": PERIOD})
-    [(lego, user_token)] = u.publisher.sent
-    assert user_token == "the-users-token" and lego["location"] == DEST + "region.gpkg"
-    assert lego["kind"] == "data" and lego["visibility"] == "public" and "file" not in lego
+    [(entry, user_token)] = u.publisher.sent
+    assert user_token == "the-users-token" and entry["location"] == DEST + "region.gpkg"
+    assert entry["kind"] == "data" and entry["visibility"] == "public" and "file" not in entry
     assert u.s3.objects == {DEST + "region.gpkg": b"gpkg", DEST + "meta/a.json": b"{}"}   # the upload is gone
     assert answer["location"] == DEST + "region.gpkg"
 
@@ -261,7 +261,7 @@ def test_a_registry_refusal_deletes_the_copy_and_keeps_the_upload(publisher, sta
     (FakePublisher(error=PublishUnavailable("the registry took over 15 s to answer")), 503),
 ])
 def test_an_unknown_registry_answer_keeps_the_copy_and_the_upload(publisher, status, caplog):
-    """The registry may have stored it with its answer lost: a lego must not name bytes that are gone."""
+    """The registry may have stored it with its answer lost: an entry must not name bytes that are gone."""
     u = uploads(upload_with(), publisher=publisher)
     with pytest.raises(Unpublishable) as err:
         publish(u)
@@ -368,7 +368,7 @@ def http(monkeypatch):
     from pygeoapi.openapi import get_oas
     monkeypatch.setenv("PYGEOAPI_CONFIG", str(CONFIG))
     monkeypatch.setenv("PYGEOAPI_SERVER_URL", URL)
-    monkeypatch.setenv("HYDROWF_REGISTRY", str(REPO / "registry" / "legos.yaml"))
+    monkeypatch.setenv("HYDROWF_REGISTRY", str(REPO / "registry" / "entries.yaml"))
     monkeypatch.delenv("HYDROWF_REGISTRY_URL", raising=False)
     config = get_config()
     config["server"]["manager"].update(runtime=StepRuntime([]), registry_fetch=TokenRegistry(),
@@ -457,16 +457,16 @@ def zarr_upload(manifest=MANIFEST):
 def test_public_data_takes_its_manifests_period_and_place():
     u = uploads(zarr_upload())
     publish(u, PUBLIC, item_from="manifest.json")
-    [(lego, _)] = u.publisher.sent
-    assert lego["extent"] == {"start_datetime": "2021-01-01T00:00:00Z", "end_datetime": "2021-06-30T00:00:00Z",
-                              "bbox": [-71.3, 44.9, -70.9, 45.2]}
+    [(entry, _)] = u.publisher.sent
+    assert entry["extent"] == {"start_datetime": "2021-01-01T00:00:00Z", "end_datetime": "2021-06-30T00:00:00Z",
+                               "bbox": [-71.3, 44.9, -70.9, 45.2]}
 
 
 def test_the_requests_place_is_kept_beside_the_manifests_period():
     u = uploads(zarr_upload())
     publish(u, {**PUBLIC, "extent": {"bbox": [-1, -1, 1, 1]}}, item_from="manifest.json")
-    [(lego, _)] = u.publisher.sent
-    assert lego["extent"]["bbox"] == [-1, -1, 1, 1] and lego["extent"]["start_datetime"] == "2021-01-01T00:00:00Z"
+    [(entry, _)] = u.publisher.sent
+    assert entry["extent"]["bbox"] == [-1, -1, 1, 1] and entry["extent"]["start_datetime"] == "2021-01-01T00:00:00Z"
 
 
 def test_a_period_in_the_request_needs_no_manifest():

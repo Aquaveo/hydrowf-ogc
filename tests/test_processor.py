@@ -6,16 +6,16 @@ from pygeoapi.process.base import ProcessorExecuteError
 from hydrowf_core.adapters.argo import BadInputs, render
 from hydrowf_core.adapters.ogc import process_description
 from hydrowf_ogc.processor import PipelineProcessor
-from hydrowf_ogc.registry import RegistryError, find_pipeline, load_legos
+from hydrowf_ogc.registry import RegistryError, find_pipeline, load_entries
 
-REGISTRY = Path(__file__).parent / "fixtures" / "legos.yaml"
+REGISTRY = Path(__file__).parent / "fixtures" / "entries.yaml"
 SIMULATION = {"name": "hydrowf_ogc.processor.PipelineProcessor", "registry": str(REGISTRY),
               "pipeline": {"id": "hydrowf/ngiab-simulation", "version": "0.1.0"}}
 
 
 def test_metadata_is_the_pipelines_process_description():
-    legos = load_legos(REGISTRY)
-    expected = process_description(find_pipeline(legos, "hydrowf/ngiab-simulation", "0.1.0"), legos)
+    entries = load_entries(REGISTRY)
+    expected = process_description(find_pipeline(entries, "hydrowf/ngiab-simulation", "0.1.0"), entries)
     assert PipelineProcessor(SIMULATION).metadata == expected
 
 
@@ -30,29 +30,29 @@ def test_an_unknown_pipeline_fails_when_loaded():
 
 
 def test_a_broken_registry_fails_when_loaded(tmp_path):
-    broken = tmp_path / "legos.yaml"
+    broken = tmp_path / "entries.yaml"
     good, bad = "tool: {id: hydrowf/ngiab-run, version: 2.1.0}", "tool: {id: hydrowf/ngiab-run, version: 9.9.9}"
     broken.write_text(REGISTRY.read_text().replace(good, bad))
     with pytest.raises(RegistryError, match="hydrowf/ngiab-run@9.9.9 is not a registered tool"):
-        load_legos(broken)
+        load_entries(broken)
 
 
-# ---- the registry the image ships (registry/legos.yaml), not the fixture
+# ---- the registry the image ships (registry/entries.yaml), not the fixture
 
-SHIPPED = Path(__file__).parents[1] / "registry" / "legos.yaml"
+SHIPPED = Path(__file__).parents[1] / "registry" / "entries.yaml"
 CALIBRATION_INPUTS = {"gage": "gage-01031510", "start_date": "2017-10-01", "end_date": "2019-09-30",
                       "hydrofabric": "s3://my-bucket/hydrofabric/v2.2/conus_nextgen.gpkg"}
 
 
 def test_the_shipped_registry_loads_with_both_pipelines():
-    legos = load_legos(SHIPPED)                  # runs hydrowf_core.registry.check on the whole file
-    pipelines = {lego.id for lego in legos if lego.kind == "pipeline"}
+    entries = load_entries(SHIPPED)                  # runs hydrowf_core.registry.check on the whole file
+    pipelines = {entry.id for entry in entries if entry.kind == "pipeline"}
     assert {"hydrowf/ngiab-simulation", "hydrowf/ngiab-calibration"} <= pipelines
 
 
 def test_calibration_renders_with_its_defaults():
-    legos = load_legos(SHIPPED)
-    workflow = render(find_pipeline(legos, "hydrowf/ngiab-calibration", "0.1.0"), legos, CALIBRATION_INPUTS,
+    entries = load_entries(SHIPPED)
+    workflow = render(find_pipeline(entries, "hydrowf/ngiab-calibration", "0.1.0"), entries, CALIBRATION_INPUTS,
                       lambda image: None, name="job-1")
     [calibrate] = [t for t in workflow["spec"]["templates"] if t["name"] == "step-calibrate"]
     assert calibrate["container"]["command"] == ["/opt/ngiab_calibrate.sh"]
@@ -74,11 +74,11 @@ def test_calibration_renders_with_its_defaults():
     ("configuration_name", "two words", False),
 ])
 def test_shipped_calibration_inputs_follow_the_preprocessors_formats(name, value, ok):
-    legos = load_legos(SHIPPED)
-    pipeline = find_pipeline(legos, "hydrowf/ngiab-calibration", "0.1.0")
+    entries = load_entries(SHIPPED)
+    pipeline = find_pipeline(entries, "hydrowf/ngiab-calibration", "0.1.0")
 
     def run():
-        return render(pipeline, legos, {**CALIBRATION_INPUTS, name: value}, lambda image: None)
+        return render(pipeline, entries, {**CALIBRATION_INPUTS, name: value}, lambda image: None)
     if ok:
         run()
     else:
@@ -88,18 +88,18 @@ def test_shipped_calibration_inputs_follow_the_preprocessors_formats(name, value
 
 @pytest.mark.parametrize("feature", ["gage-01646500", "cat-5173", "wb-5173", "5173"])
 def test_shipped_simulation_takes_every_feature_form_the_preprocessor_does(feature):
-    legos = load_legos(SHIPPED)
+    entries = load_entries(SHIPPED)
     inputs = {**CALIBRATION_INPUTS, "feature": feature}
     del inputs["gage"]
-    render(find_pipeline(legos, "hydrowf/ngiab-simulation", "0.1.0"), legos, inputs, lambda image: None)
+    render(find_pipeline(entries, "hydrowf/ngiab-simulation", "0.1.0"), entries, inputs, lambda image: None)
 
 
 def test_shipped_descriptions_publish_the_tools_patterns():
-    legos = load_legos(SHIPPED)
-    simulation = process_description(find_pipeline(legos, "hydrowf/ngiab-simulation", "0.1.0"), legos)["inputs"]
+    entries = load_entries(SHIPPED)
+    simulation = process_description(find_pipeline(entries, "hydrowf/ngiab-simulation", "0.1.0"), entries)["inputs"]
     assert simulation["start_date"]["schema"]["pattern"] == "^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}( [0-9]{2}:[0-9]{2})?)$"
     assert simulation["configuration_name"]["schema"]["pattern"] == "^(?:[A-Za-z0-9][A-Za-z0-9_-]*)$"
-    calibration = process_description(find_pipeline(legos, "hydrowf/ngiab-calibration", "0.1.0"), legos)["inputs"]
+    calibration = process_description(find_pipeline(entries, "hydrowf/ngiab-calibration", "0.1.0"), entries)["inputs"]
     assert calibration["gage"]["schema"]["allOf"] == [         # its own, then preprocess.feature, calibrate.gage
         {"pattern": "^(?:gage-[0-9A-Za-z]+)$"},
         {"pattern": "^(?:(gage|cat|wb)-[0-9A-Za-z]+|[0-9]+)$"},

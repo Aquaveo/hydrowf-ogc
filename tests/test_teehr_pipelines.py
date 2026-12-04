@@ -8,9 +8,9 @@ import pytest
 
 from hydrowf_core.adapters.argo import BadInputs, Reader, render
 from hydrowf_core.adapters.ogc import process_description
-from hydrowf_ogc.registry import find_pipeline, load_legos
+from hydrowf_ogc.registry import find_pipeline, load_entries
 
-SHIPPED = Path(__file__).parents[1] / "registry" / "legos.yaml"
+SHIPPED = Path(__file__).parents[1] / "registry" / "entries.yaml"
 READER = Reader(image="curlimages/curl@sha256:" + "a" * 64, vendor_url="http://hydrowf-ogc.hydrowf.svc:8001/step-keys",
                 bucket="my-bucket", s3_endpoint="http://minio.argo.svc:9000")
 EVALUATION = {"feature": "gage-01031510", "start_date": "2020-06-01", "end_date": "2020-06-30",
@@ -19,8 +19,8 @@ EARLIER = "s3://my-bucket/job-0/to-teehr/cng/"              # where an ngiab-eva
 
 
 def rendered(pipeline_id, inputs, version="0.1.0", **kw):
-    legos = load_legos(SHIPPED)                  # runs hydrowf_core.registry.check on the whole file
-    return render(find_pipeline(legos, pipeline_id, version), legos, inputs, lambda image: None,
+    entries = load_entries(SHIPPED)                  # runs hydrowf_core.registry.check on the whole file
+    return render(find_pipeline(entries, pipeline_id, version), entries, inputs, lambda image: None,
                   **{"name": "job-1", "reader": READER, **kw})
 
 
@@ -33,8 +33,8 @@ def reads(workflow):
 
 
 def test_the_shipped_registry_has_both_evaluation_pipelines():
-    legos = load_legos(SHIPPED)
-    pipelines = {lego.id for lego in legos if lego.kind == "pipeline"}
+    entries = load_entries(SHIPPED)
+    pipelines = {entry.id for entry in entries if entry.kind == "pipeline"}
     assert {"hydrowf/ngiab-evaluation", "hydrowf/teehr-evaluation"} <= pipelines
 
 
@@ -103,8 +103,8 @@ def test_teehr_evaluate_works_on_its_own_workdir():
 @pytest.mark.parametrize("version", ["0.1.0", "0.2.0"])
 @pytest.mark.parametrize("pipeline_id", ["hydrowf/ngiab-evaluation", "hydrowf/teehr-evaluation"])
 def test_the_process_description_shows_the_metrics_pattern_and_the_baselines(pipeline_id, version):
-    legos = load_legos(SHIPPED)
-    inputs = process_description(find_pipeline(legos, pipeline_id, version), legos)["inputs"]
+    entries = load_entries(SHIPPED)
+    inputs = process_description(find_pipeline(entries, pipeline_id, version), entries)["inputs"]
     assert inputs["metrics"]["schema"]["pattern"].startswith("^(?:(kge|kge_mod1|")
     assert inputs["baseline"]["schema"]["enum"] == ["none", "nwm30_retrospective"]
 
@@ -145,23 +145,23 @@ def test_a_repeated_metric_is_accepted_and_left_to_the_tool_to_drop():
 
 
 def test_the_process_description_shows_both_configuration_name_patterns():
-    legos = load_legos(SHIPPED)
-    schema = process_description(find_pipeline(legos, "hydrowf/ngiab-evaluation", "0.2.0"), legos)["inputs"][
+    entries = load_entries(SHIPPED)
+    schema = process_description(find_pipeline(entries, "hydrowf/ngiab-evaluation", "0.2.0"), entries)["inputs"][
         "configuration_name"]["schema"]
     assert schema["allOf"] == [{"pattern": "^(?:ngiab[A-Za-z0-9_-]*)$"}, {"pattern": "^(?:[A-Za-z0-9][A-Za-z0-9_-]*)$"}]
 
 
-def same_but_version(lego):
-    """A tool lego without what a release changes: its version, its image and its ports' descriptions."""
-    dumped = lego.model_dump(exclude={"version", "image"})
-    for port in dumped["inputs"] + dumped["outputs"]:
-        port.pop("description", None)
+def same_but_version(entry):
+    """A tool without what a release changes: its version, its image and its parameters' descriptions."""
+    dumped = entry.model_dump(exclude={"version", "image"})
+    for param in dumped["inputs"] + dumped["outputs"]:
+        param.pop("description", None)
     return dumped
 
 
 @pytest.mark.parametrize("tool_id, published, follow_up", [("hydrowf/ngiab-to-cng", "0.4.0", "0.4.1"),
                                                            ("hydrowf/teehr-evaluate", "0.1.0", "0.1.1")])
 def test_a_follow_up_tool_changes_only_its_image(tool_id, published, follow_up):
-    tools = {(x.id, x.version): x for x in load_legos(SHIPPED) if x.kind == "tool"}
+    tools = {(x.id, x.version): x for x in load_entries(SHIPPED) if x.kind == "tool"}
     assert same_but_version(tools[tool_id, published]) == same_but_version(tools[tool_id, follow_up])
     assert tools[tool_id, published].image != tools[tool_id, follow_up].image
