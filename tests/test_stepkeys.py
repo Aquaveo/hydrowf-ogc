@@ -226,10 +226,10 @@ class DatasetProcessor:
     """What check_inputs reads of a processor: the pipeline's inputs."""
 
     def __init__(self):
-        from hydrowf_core.models import Port
+        from hydrowf_core.models import Parameter
 
         class P:
-            inputs = [Port(name="ds", type="dataset", data="hydrowf/ngen-cng")]
+            inputs = [Parameter(name="ds", type="dataset", data="hydrowf/ngen-cng")]
         self.pipeline = P()
 
 

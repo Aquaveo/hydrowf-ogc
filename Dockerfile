@@ -39,7 +39,7 @@ COPY registry /opt/hydrowf/registry
 ENV PATH=/opt/venv/bin:$PATH \
     PYTHONUNBUFFERED=1 \
     PYGEOAPI_CONFIG=/opt/hydrowf/pygeoapi-config.yml \
-    HYDROWF_REGISTRY=/opt/hydrowf/registry/legos.yaml \
+    HYDROWF_REGISTRY=/opt/hydrowf/registry/entries.yaml \
     PYGEOAPI_SERVER_URL=http://localhost:8000/ogc
 WORKDIR /opt/hydrowf
 USER 10001

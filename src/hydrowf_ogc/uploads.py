@@ -1,15 +1,15 @@
-"""Uploads: a user writes data into their own space with short-lived keys, then publishes it as a data lego
+"""Uploads: a user writes data into their own space with short-lived keys, then publishes it as a data source
 (hydrowf-core design user-data.md 5).
 
 1. start: a new upload id and STS write keys for uploads/<sub>/<upload id>/ only (credentials.upload_policy):
    put (multipart too), get and list there; nothing else, no delete.
 2. The client writes with any S3 client: one file, or many objects (a Zarr store, a folder of Parquet files).
-3. publish: the client names the lego ({id, version, title, type, ...}); the service sets its location,
+3. publish: the client names the entry ({id, version, title, type, ...}); the service sets its location,
    users/<sub>/data/<ns>/<name>/<version>/<copy id>/[file] (platform/<ns>/<name>/<version>/<copy id>/[file] for
    {"for": "platform"}, tool-authors only), checks it with hydrowf-core, copies the upload there server-side,
    publishes it to hydrowf-registry with the caller's token, and deletes the upload. A refusal (4xx) after the
    copy deletes the copy and leaves the upload, so the client can publish again; after a 502/503 or an unexpected
-   error the copy is kept and logged (the registry may have stored the lego with its answer lost).
+   error the copy is kept and logged (the registry may have stored the entry with its answer lost).
 
 Uploads are copied, not published in place, because their keys can't be revoked: keys issued before the
 publish could still write for up to 15 minutes. No key covers data/ or platform/. Both the keys and the copies
@@ -42,13 +42,13 @@ import boto3
 from boto3.exceptions import Boto3Error
 from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
-from hydrowf_core.models.lego import UPLOADS_PREFIX   # uploads/<sub>/<upload id>/: uploads in progress
+from hydrowf_core.models.entries import UPLOADS_PREFIX   # uploads/<sub>/<upload id>/: uploads in progress
 from pydantic import ValidationError
 
 from hydrowf_ogc.credentials import Vendor, keys_from, upload_policy, vendor_of
 from hydrowf_ogc.downloads import S3_TIMEOUTS, clean_key
 from hydrowf_ogc.publish import Publisher, Unpublishable, stored
-from hydrowf_ogc.registry import LEGO
+from hydrowf_ogc.registry import ENTRY
 from hydrowf_ogc.stac import NO_PERIOD, NotAManifest, needs_period, read_manifest, with_period
 
 LOGGER = logging.getLogger(__name__)
@@ -96,23 +96,23 @@ class Uploads:
 
     def publish(self, owner: str, groups: frozenset[str], token: str | None, upload_id: str, request: object,
                 item_from: str | None = None) -> dict:
-        """`owner`'s upload `upload_id` published as the data lego `request` names (UPLOAD_FIELDS): the
-        registry's stored lego, or Unpublishable (404 no such upload of theirs, or empty; 400 a bad
-        request; 403 platform data from outside tool-authors; 422 a lego core refuses; 503 the bucket or
+        """`owner`'s upload `upload_id` published as the data source `request` names (UPLOAD_FIELDS): the
+        registry's stored entry, or Unpublishable (404 no such upload of theirs, or empty; 400 a bad
+        request; 403 platform data from outside tool-authors; 422 an entry core refuses; 503 the bucket or
         registry can't take it; the registry's refusals as stored() maps them).
 
         The copy is removed only when the registry certainly stored nothing (a 4xx). After a 502 or 503, or
-        an error nobody expected, the registry may have stored the lego with its answer lost: removing the
+        an error nobody expected, the registry may have stored the entry with its answer lost: removing the
         copy would leave an immutable id@version naming nothing, so the copy is kept and its keys logged.
 
         Public data says when it is (hydrowf-registry's catalog_problem): without a period in the request,
-        `item_from` (the datatype's manifest name, a checked relative key) is read from the copy, when the lego
-        is the whole upload, and its period becomes the lego's extent; 422 when there is none, the copy deleted
+        `item_from` (the datatype's manifest name, a checked relative key) is read from the copy, when the entry
+        is the whole upload, and its period becomes the entry's extent; 422 when there is none, the copy deleted
         before the registry is asked."""
         self.check_owner(owner)
         if not UPLOAD_ID.fullmatch(upload_id):
             raise Unpublishable(404, f"no upload {upload_id}")
-        lego, file = self._lego_for(owner, groups, request)
+        entry, file = self._entry_for(owner, groups, request)
         what = f"publishing upload {upload_id}"
         source = self.prefix(owner, upload_id)
         names = self._names(source, what)
@@ -121,18 +121,18 @@ class Uploads:
         if file is not None and file not in names:
             raise Unpublishable(400, f"file {file!r} isn't in upload {upload_id}")
         manifest = item_from if file is None and item_from in names else None
-        if needs_period(lego) and manifest is None:    # nothing could say when: refused before any copy
+        if needs_period(entry) and manifest is None:    # nothing could say when: refused before any copy
             raise Unpublishable(422, NO_PERIOD)
-        dest = lego["location"].removesuffix(file or "")
+        dest = entry["location"].removesuffix(file or "")
         copied = self._copy(source, dest, names, what)
-        if needs_period(lego):                     # read from the copy: no upload key reaches it
+        if needs_period(entry):                     # read from the copy: no upload key reaches it
             try:
-                lego = self._with_period(lego, dest, manifest, what)
+                entry = self._with_period(entry, dest, manifest, what)
             except BaseException:                  # the registry isn't asked yet: the copy is nobody's
                 self._delete(copied, f"{what} (no period: removing the copy)")
                 raise
         try:
-            answer = stored(self.publisher, lego, token, what)
+            answer = stored(self.publisher, entry, token, what)
         except Unpublishable as err:
             if err.status < 500:                   # refused: nothing was stored
                 self._delete(copied, f"{what} (refused: removing the copy)")
@@ -147,8 +147,8 @@ class Uploads:
         self._delete([source + name for name in names], f"{what} (published: removing the upload)")
         return answer
 
-    def _with_period(self, lego: dict, dest: str, item_from: str | None, what: str) -> dict:
-        """`lego` with the period of the published copy's manifest (`item_from`, None for none): 422 when there
+    def _with_period(self, entry: dict, dest: str, item_from: str | None, what: str) -> dict:
+        """`entry` with the period of the published copy's manifest (`item_from`, None for none): 422 when there
         is none, 503 when the bucket can't be read."""
         manifest = None
         if item_from is not None:
@@ -160,12 +160,12 @@ class Uploads:
                 LOGGER.warning("%s: reading its manifest: %s", what, err)
                 raise Unpublishable(503, "the bucket can't be read right now") from err
         try:
-            return with_period(lego, manifest)
+            return with_period(entry, manifest)
         except ValueError as err:
             raise Unpublishable(422, str(err)) from err
 
-    def _lego_for(self, owner: str, groups: frozenset[str], request: object) -> tuple[dict, str | None]:
-        """The data lego a publish request names, with the location this service sets, checked by hydrowf-core,
+    def _entry_for(self, owner: str, groups: frozenset[str], request: object) -> tuple[dict, str | None]:
+        """The data source a publish request names, with the location this service sets, checked by hydrowf-core,
         and the request's `file`: before anything is read, so a bad id never names a key. Unpublishable
         (400, 403, 422) otherwise."""
         if not isinstance(request, dict) or not set(request) <= UPLOAD_FIELDS:
@@ -177,19 +177,19 @@ class Uploads:
             raise Unpublishable(403, f"platform data is published by the {TOOL_AUTHORS} group only")
         if file is not None and not (isinstance(file, str) and file and clean_key(file) and not file.endswith("/")):
             raise Unpublishable(400, "file is the path of one uploaded object, relative to the upload")
-        lego_id, version = request.get("id"), request.get("version")
-        if not (isinstance(lego_id, str) and isinstance(version, str)):
+        entry_id, version = request.get("id"), request.get("version")
+        if not (isinstance(entry_id, str) and isinstance(version, str)):
             raise Unpublishable(422, "id and version are text")
         home = f"users/{owner}/data" if where == "user" else "platform"
-        dest = f"{home}/{lego_id}/{version}/{self._new_id()}/"
-        lego = {**{k: v for k, v in request.items() if k not in ("file", "for")}, "kind": "data",
-                "location": dest + (file or "")}
+        dest = f"{home}/{entry_id}/{version}/{self._new_id()}/"
+        entry = {**{k: v for k, v in request.items() if k not in ("file", "for")}, "kind": "data",
+                 "location": dest + (file or "")}
         try:
-            LEGO.validate_python(lego)
+            ENTRY.validate_python(entry)
         except ValidationError as err:
             first = err.errors()[0]
-            raise Unpublishable(422, f"{'.'.join(str(p) for p in first['loc']) or 'lego'}: {first['msg']}") from err
-        return lego, file
+            raise Unpublishable(422, f"{'.'.join(str(p) for p in first['loc']) or 'entry'}: {first['msg']}") from err
+        return entry, file
 
     def _names(self, source: str, what: str) -> list[str]:
         """The upload's objects, relative to it. The client chose every key under its prefix, and each name

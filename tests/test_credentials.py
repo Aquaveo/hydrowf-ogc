@@ -213,7 +213,7 @@ def runtime():
 def app_client(runtime, monkeypatch, vendor):
     monkeypatch.setenv("PYGEOAPI_CONFIG", str(CONFIG))
     monkeypatch.setenv("PYGEOAPI_SERVER_URL", URL)
-    monkeypatch.setenv("HYDROWF_REGISTRY", str(REPO / "registry" / "legos.yaml"))
+    monkeypatch.setenv("HYDROWF_REGISTRY", str(REPO / "registry" / "entries.yaml"))
     config = get_config()
     config["server"]["manager"]["runtime"] = runtime
     config["server"]["manager"]["vendor"] = vendor

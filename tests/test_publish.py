@@ -1,4 +1,4 @@
-"""Publishing a kept step output as a data lego (hydrowf-core design user-data.md 4.2)."""
+"""Publishing a kept step output as a data source (hydrowf-core design user-data.md 4.2)."""
 import copy
 import dataclasses
 import io
@@ -45,11 +45,11 @@ class FakePublisher:
     def __init__(self, status=201, answer=None, error=None):
         self.status, self.answer, self.error, self.sent = status, answer, error, []
 
-    def publish(self, lego, user_token):
-        self.sent.append((lego, user_token))
+    def publish(self, entry, user_token):
+        self.sent.append((entry, user_token))
         if self.error:
             raise self.error
-        return self.status, self.answer if self.answer is not None else {**lego, "owner": ME}
+        return self.status, self.answer if self.answer is not None else {**entry, "owner": ME}
 
 
 def publishing(publisher=None, run=DONE, step_outputs=STEP_OUTPUTS):
@@ -70,13 +70,13 @@ def as_me():
 def test_a_kept_output_is_published_with_its_type_location_and_producer_from_the_run():
     m = publishing()
     stored = m.publish_output(JOB, "run", "ngen_run", {**NAMED, "visibility": "public", "extent": PERIOD})
-    [(lego, user_token)] = m.publisher.sent
+    [(entry, user_token)] = m.publisher.sent
     assert user_token == "the-users-token"                         # whose it is: the caller's token
-    assert lego["type"] == {"id": "hydrowf/ngen-run", "version": "1.0.0"}      # what the step wrote
-    assert lego["location"] == KEY and lego["kind"] == "data"
-    assert lego["produced_by"] == {"job": JOB, "step": "run", "output": "ngen_run",
-                                   "pipeline": {"id": "hydrowf/ngiab-simulation", "version": "0.2.0"}}
-    assert (lego["id"], lego["visibility"]) == ("alice/my-run", "public") and stored["owner"] == ME
+    assert entry["type"] == {"id": "hydrowf/ngen-run", "version": "1.0.0"}      # what the step wrote
+    assert entry["location"] == KEY and entry["kind"] == "data"
+    assert entry["produced_by"] == {"job": JOB, "step": "run", "output": "ngen_run",
+                                    "pipeline": {"id": "hydrowf/ngiab-simulation", "version": "0.2.0"}}
+    assert (entry["id"], entry["visibility"]) == ("alice/my-run", "public") and stored["owner"] == ME
 
 
 def test_a_kept_intermediate_output_is_published_too():
@@ -101,7 +101,7 @@ def test_a_bad_body_is_a_400_before_any_argo_call():
     assert err.value.status == 400                                  # not the missing job's 404
 
 
-def test_a_lego_core_refuses_is_a_422_before_the_registry():
+def test_a_entry_core_refuses_is_a_422_before_the_registry():
     m = publishing()
     with pytest.raises(Unpublishable) as err:
         m.publish_output(JOB, "run", "ngen_run", {**NAMED, "id": "no-namespace"})
@@ -154,7 +154,7 @@ def test_without_a_publish_section_nothing_is_published():
 
 
 @pytest.mark.parametrize("status", [403, 409, 422])
-def test_the_registrys_refusal_of_the_lego_passes_through(status):
+def test_the_registrys_refusal_of_the_entry_passes_through(status):
     refusal = {"detail": "alice/ is another user's namespace"}
     m = publishing(FakePublisher(status=status, answer=refusal))
     with pytest.raises(Unpublishable) as err:
@@ -254,7 +254,7 @@ def test_the_registry_gets_the_users_token_and_this_services():
     publisher = Publisher("http://registry.test/", ServiceToken("https://kc/token", "c", "s", send), send)
     assert publisher.publish({"id": "alice/my-run"}, "users-token") == (201, {"id": "alice/my-run"})
     url, body, headers = send.calls[1]
-    assert url == "http://registry.test/legos" and json.loads(body) == {"id": "alice/my-run"}
+    assert url == "http://registry.test/entries" and json.loads(body) == {"id": "alice/my-run"}
     assert headers["Authorization"] == "Bearer users-token" and headers["X-Hydrowf-Service-Token"] == "svc"
 
 
@@ -343,8 +343,8 @@ def poster():
 
 def test_post_sends_the_body_and_headers_and_reads_json(poster):
     url, _, seen = poster
-    assert post(f"{url}/legos", b'{"a": 1}', {"X-Test": "yes"}) == (201, {"id": "alice/x"})
-    assert seen == [("/legos", "yes", b'{"a": 1}')]
+    assert post(f"{url}/entries", b'{"a": 1}', {"X-Test": "yes"}) == (201, {"id": "alice/x"})
+    assert seen == [("/entries", "yes", b'{"a": 1}')]
 
 
 def test_post_hands_back_a_non_json_answer_as_text(poster):
@@ -369,11 +369,11 @@ def test_post_to_nobody_or_a_non_http_url_is_publish_unavailable():
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
     with pytest.raises(PublishUnavailable, match="can't be reached"):
-        post(f"http://127.0.0.1:{port}/legos", b"", {})
+        post(f"http://127.0.0.1:{port}/entries", b"", {})
     with pytest.raises(PublishUnavailable, match="not an http"):
         post("file:///etc/passwd", b"", {})
     with pytest.raises(PublishUnavailable, match="no valid port"):
-        post("http://registry.test:99999/legos", b"", {})
+        post("http://registry.test:99999/entries", b"", {})
 
 
 # ---- the route
@@ -385,7 +385,7 @@ def http(monkeypatch):
     from pygeoapi.openapi import get_oas
     monkeypatch.setenv("PYGEOAPI_CONFIG", str(CONFIG))
     monkeypatch.setenv("PYGEOAPI_SERVER_URL", URL)
-    monkeypatch.setenv("HYDROWF_REGISTRY", str(REPO / "registry" / "legos.yaml"))
+    monkeypatch.setenv("HYDROWF_REGISTRY", str(REPO / "registry" / "entries.yaml"))
     monkeypatch.delenv("HYDROWF_REGISTRY_URL", raising=False)
     config = get_config()
     config["server"]["manager"].update(runtime=StepRuntime([DONE], step_outputs=copy.deepcopy(STEP_OUTPUTS)),
@@ -470,8 +470,8 @@ def public_publishing(files, down=False):
 def test_a_public_output_takes_its_manifests_period():
     m = public_publishing({f"{KEY}/manifest.json": json.dumps(RUN_MANIFEST).encode()})
     m.publish_output(JOB, "run", "ngen_run", {**NAMED, "visibility": "public"})
-    [(lego, _)] = m.publisher.sent
-    assert lego["extent"] == {"start_datetime": "2021-01-01T00:00:00Z", "end_datetime": "2021-01-31T00:00:00Z"}
+    [(entry, _)] = m.publisher.sent
+    assert entry["extent"] == {"start_datetime": "2021-01-01T00:00:00Z", "end_datetime": "2021-01-31T00:00:00Z"}
 
 
 @pytest.mark.parametrize("files, status", [

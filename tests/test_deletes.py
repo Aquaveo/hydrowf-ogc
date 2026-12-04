@@ -1,4 +1,4 @@
-"""Deleting data: withdrawing a data lego and deleting its bytes, and deleting a kept output never published
+"""Deleting data: withdrawing a data source and deleting its bytes, and deleting a kept output never published
 (hydrowf-core design user-data.md 6.4; deletes.py)."""
 import copy
 
@@ -61,7 +61,7 @@ class Bucket:
 
 
 class RegistryHTTP:
-    """The registry's GET and DELETE /legos/{id}/{version}: answers as told, records each call."""
+    """The registry's GET and DELETE /entries/{id}/{version}: answers as told, records each call."""
 
     def __init__(self, body=None, get=200, withdraw=(204, {})):
         self.body, self.get, self.withdraw, self.calls, self.down = body, get, withdraw, [], False
@@ -75,7 +75,7 @@ class RegistryHTTP:
         return self.withdraw
 
 
-# Bytes beside the legos': another version, another user, a sibling output, the job's logs
+# Bytes beside the entries': another version, another user, a sibling output, the job's logs
 OBJECTS = {f"users/{ME}/data/alice/my-zarr/2.0.0/c2/zarr/.zgroup", f"users/{ME}/data/alice/my-zarr/2.0.0/c2/zarr/0.0",
            f"users/{ME}/data/alice/my-zarr/2.0.0/c9/left-over.bin",        # a copy kept after a lost answer
            f"users/{ME}/data/alice/my-zarr/2.0.1/c1/zarr/.zgroup",          # the next version: stays
@@ -87,7 +87,7 @@ OBJECTS = {f"users/{ME}/data/alice/my-zarr/2.0.0/c2/zarr/.zgroup", f"users/{ME}/
 
 
 def deleting(body=None, own=(), objects=OBJECTS, runtime=None, **registry_http):
-    """A manager that deletes, acting as ME: its registry reads `own` as ME's legos now."""
+    """A manager that deletes, acting as ME: its registry reads `own` as ME's entries now."""
     m = manager(runtime)
     m.registry = RemoteRegistry(REGISTRY, 1, fetch=TokenRegistry(own={ME: [copy.deepcopy(b) for b in own]}))
     bucket, http = Bucket(objects), RegistryHTTP(body, **registry_http)
@@ -106,8 +106,8 @@ def mine_now(m, method, *args, groups=()):
 def test_withdrawing_uploaded_data_deletes_its_versions_folder_only():
     m, bucket, http = deleting(MINE)
     answer = mine_now(m, "delete_data", "alice/my-zarr", "2.0.0")
-    assert [c[:2] for c in http.calls] == [("GET", "/legos/alice/my-zarr/2.0.0"),
-                                           ("DELETE", "/legos/alice/my-zarr/2.0.0")]
+    assert [c[:2] for c in http.calls] == [("GET", "/entries/alice/my-zarr/2.0.0"),
+                                           ("DELETE", "/entries/alice/my-zarr/2.0.0")]
     assert all(c[2].startswith("Bearer ") for c in http.calls)     # the caller's token decides
     assert answer == {"id": "alice/my-zarr", "version": "2.0.0", "deleted": 3, "kept_for": []}
     assert OBJECTS - bucket.objects == {k for k in OBJECTS if k.startswith(f"users/{ME}/data/alice/my-zarr/2.0.0/")}
@@ -131,7 +131,7 @@ def test_a_withdrawn_kept_output_goes_but_not_a_sibling_or_the_logs():
     assert OBJECTS - bucket.objects == {f"users/{ME}/runs/j1/run/out/{f}" for f in ("a.nc", "b.nc", "c.nc")}
 
 
-def test_a_kept_output_another_live_lego_names_stays():
+def test_a_kept_output_another_live_entry_names_stays():
     other = {**OUTPUT, "id": "alice/run-again"}
     m, bucket, _ = deleting(OUTPUT, own=[other])
     answer = mine_now(m, "delete_data", "alice/run", "1.0.0")
@@ -149,7 +149,7 @@ def test_external_data_is_withdrawn_with_nothing_to_delete():
 
 
 @pytest.mark.parametrize("get, withdraw, status", [
-    (404, (204, {}), 404),                                   # someone else's private lego, or none
+    (404, (204, {}), 404),                                   # someone else's private entry, or none
     (200, (403, {"detail": "not yours"}), 403),              # not theirs to withdraw: its JSON as said
     (200, (422, {"detail": "not data"}), 422),
     (401, (204, {}), 503),                                   # the registry and Keycloak disagree
@@ -173,15 +173,15 @@ def test_an_unreachable_registry_deletes_nothing():
     assert err.value.status == 503 and bucket.deleted == []
 
 
-@pytest.mark.parametrize("lego_id, version", [("alice/../x", "1.0.0"), ("alice/x", "latest"), ("alice", "1.0.0")])
-def test_a_name_that_cant_be_a_lego_never_reaches_the_registry(lego_id, version):
+@pytest.mark.parametrize("entry_id, version", [("alice/../x", "1.0.0"), ("alice/x", "latest"), ("alice", "1.0.0")])
+def test_a_name_that_cant_be_a_entry_never_reaches_the_registry(entry_id, version):
     m, _, http = deleting(MINE)
     with pytest.raises(Undeletable) as err:
-        mine_now(m, "delete_data", lego_id, version)
+        mine_now(m, "delete_data", entry_id, version)
     assert err.value.status == 404 and http.calls == []
 
 
-def test_a_lego_that_isnt_data_isnt_withdrawn():
+def test_a_entry_that_isnt_data_isnt_withdrawn():
     m, _, http = deleting({"kind": "datatype", "id": "alice/t", "version": "1.0.0"})
     with pytest.raises(Undeletable) as err:
         mine_now(m, "delete_data", "alice/t", "1.0.0")
@@ -216,9 +216,9 @@ PRODUCED = {**OUTPUT, "produced_by": {"job": "j1", "step": "run", "output": "out
     ([RunStatus("j1", "Succeeded", labels={caller.OWNER_LABEL: ME})], 200),
     ([], 200),                                                                 # dismissed since
 ], ids=["running", "finished", "dismissed"])
-@pytest.mark.parametrize("lego", [PRODUCED, OUTPUT], ids=["produced-by", "location-only"])
-def test_a_published_output_of_a_running_job_isnt_withdrawn(runs, status, lego):
-    m, bucket, http = deleting(lego, runtime=StepRuntime(runs, step_outputs={}))
+@pytest.mark.parametrize("entry", [PRODUCED, OUTPUT], ids=["produced-by", "location-only"])
+def test_a_published_output_of_a_running_job_isnt_withdrawn(runs, status, entry):
+    m, bucket, http = deleting(entry, runtime=StepRuntime(runs, step_outputs={}))
     if status == 409:
         with pytest.raises(Undeletable) as err:
             mine_now(m, "delete_data", "alice/run", "1.0.0")
@@ -253,7 +253,7 @@ def test_without_its_sections_nothing_is_deleted():
     assert err.value.status == 404
 
 
-def test_a_kept_output_whose_legos_cant_be_read_stays():
+def test_a_kept_output_whose_entries_cant_be_read_stays():
     m, bucket, _ = deleting(OUTPUT)
     m.registry._fetch.down = True
     with pytest.raises(RegistryError):
@@ -295,7 +295,7 @@ def test_an_output_not_kept_is_a_404():
 
 @pytest.mark.parametrize("location", [KEY, KEY + "/x", f"users/{ME}/runs/{JOB}/run/ngen-run"],
                          ids=["the-output", "in-it", "above-it"])
-def test_a_published_output_is_deleted_by_withdrawing_its_lego(location):
+def test_a_published_output_is_deleted_by_withdrawing_its_entry(location):
     published = {**OUTPUT, "id": "alice/my-run", "location": location}
     m, bucket, _ = outputs(own=[published])
     with pytest.raises(Undeletable, match="alice/my-run@1.0.0") as err:
@@ -303,7 +303,7 @@ def test_a_published_output_is_deleted_by_withdrawing_its_lego(location):
     assert err.value.status == 409 and bucket.deleted == []
 
 
-def test_an_output_whose_legos_cant_be_read_stays():
+def test_an_output_whose_entries_cant_be_read_stays():
     m, bucket, _ = outputs()
     m.registry._fetch.down = True
     with pytest.raises(RegistryError):
@@ -426,11 +426,11 @@ def test_request_sends_its_method_and_reads_an_empty_answer():
 
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    url = f"http://127.0.0.1:{httpd.server_address[1]}/legos/alice/x/1.0.0"
+    url = f"http://127.0.0.1:{httpd.server_address[1]}/entries/alice/x/1.0.0"
     try:
         assert request("GET", url, None, {"Authorization": "Bearer t"}) == (200, {"kind": "data"})
         assert request("DELETE", url, None, {"Authorization": "Bearer t"}) == (204, {})
     finally:
         httpd.shutdown()
         httpd.server_close()
-    assert seen == [("GET", "/legos/alice/x/1.0.0", "Bearer t"), ("DELETE", "/legos/alice/x/1.0.0", "Bearer t")]
+    assert seen == [("GET", "/entries/alice/x/1.0.0", "Bearer t"), ("DELETE", "/entries/alice/x/1.0.0", "Bearer t")]

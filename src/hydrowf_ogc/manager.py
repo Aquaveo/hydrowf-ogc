@@ -1,6 +1,6 @@
 """ArgoManager: pygeoapi jobs are Argo Workflows.
 
-The manager keeps no job state. Executing a process renders the pipeline lego and submits it,
+The manager keeps no job state. Executing a process renders the pipeline and submits it,
 named after pygeoapi's job id (so job id = workflow name = the run's {run}). Every other call reads
 Argo through hydrowf_core's ArgoRuntime: a job's status is the workflow's phase, the job list is the
 workflows render() labelled, results are links to the pipeline's outputs (presigned when configured).
@@ -28,7 +28,7 @@ pygeoapi config:
         output_dir: /tmp                           # required by pygeoapi's schema; unused
 
 With `registry` (or HYDROWF_REGISTRY_URL), the processes are the registry's pipelines, each version
-as `<ns>:<name>@<version>` and the latest as `<ns>:<name>` (a lego id's `/` as `:`: core's ogc_id); the
+as `<ns>:<name>@<version>` and the latest as `<ns>:<name>` (an entry id's `/` as `:`: core's ogc_id); the
 config's process resources are then not used. Without it, each resource's key should be its pipeline's
 `<ns>:<name>` (or `…@<version>`), so a job's process id (from its labels) names it; a key that doesn't is
 logged at startup. A caller
@@ -38,8 +38,8 @@ http:// registry URL, that token crosses the cluster network unencrypted).
 The Argo token comes from HYDROWF_ARGO_TOKEN, never from the config file.
 
 Memoization (hydrowf-core design user-data.md 8): every run records its steps' memo keys (core's step_keys), and
-an s3:// input counts by the produced_by of the live data lego that holds it. With a registry, and unless the
-execute body says `"memo": false`, a memoizable step whose key a live data lego the caller may use was written
+an s3:// input counts by the produced_by of the live data source that holds it. With a registry, and unless the
+execute body says `"memo": false`, a memoizable step whose key a live data source the caller may use was written
 under (their own first, then public) is reused, not run: render leaves it out, and the job's steps say `cached`.
 """
 from __future__ import annotations
@@ -71,8 +71,8 @@ from hydrowf_core.adapters.argo import (FILE_TYPES, MAX_KEEP_DAYS, BadInputs, In
                                         latest_datatypes, output_formats, render, step_keys)
 from hydrowf_core.adapters.argo_runtime import ArgoRuntime, RunStatus
 from hydrowf_core.models import Pipeline
-from hydrowf_core.models.lego import (DataLego, DataSource, DatatypeLego, Lego, LegoId, LegoRef, Link, Port, SemVer,
-                                      StacStorage, ToolLego, chosen_format, ogc_id)
+from hydrowf_core.models.entries import (DataInput, DataSource, DataType, Entry, EntryId, EntryRef, Link, Parameter,
+                                         SemVer, StacStorage, Tool, chosen_format, ogc_id)
 from hydrowf_ogc import caller, catalog, stac
 from hydrowf_ogc.credentials import Vendor, policy_fits, vendor_from
 from hydrowf_ogc.deletes import Eraser, Undeletable, erased, overlaps
@@ -81,9 +81,9 @@ from hydrowf_ogc.processor import PipelineProcessor
 from hydrowf_ogc.publish import Publisher, Unpublishable, publisher_from, stored
 from hydrowf_ogc.pause import CHECK_SECONDS, PAUSE_DAYS, Pauser, stop_at
 from hydrowf_ogc.quota import GB, OverQuota, Usage, pause_settings, quota_bytes
-from hydrowf_ogc.registry import LEGO, RegistryError, RegistryProcesses, RemoteRegistry, usable_legos, version_key
+from hydrowf_ogc.registry import ENTRY, RegistryError, RegistryProcesses, RemoteRegistry, usable_entries, version_key
 from hydrowf_ogc.uploads import TOOL_AUTHORS, NoUploads, Uploads, uploads_from
-from hydrowf_ogc import data as datalegos
+from hydrowf_ogc import data as datasources
 from hydrowf_ogc.data import S3_ERRORS, BucketUnavailable, NeedsToken, NoData, Shapes
 
 LOGGER = logging.getLogger(__name__)
@@ -361,11 +361,11 @@ class ArgoManager(BaseManager):
             (argo.get("credentials") or {}).get("steps"), self.bucket, self.vendor)
         self.publisher: Publisher | None = manager_def.get("publisher") or publisher_from(
             argo.get("publish"), self.registry.url if self.registry else None)
-        self.shapes = Shapes()                     # data.py: each data lego's file-or-folder answer, once
+        self.shapes = Shapes()                     # data.py: each data source's file-or-folder answer, once
         self.contents = catalog.ContentsCache()    # catalog.py: what each hosted version holds, kept
         self._bucket_down_until = 0.0              # catalog.py: no bucket reads until then (it just failed)
-        self._lego_down_until: dict[tuple[str, str, str], float] = {}   # one lego's keys: none until then
-        self._left_out: set[tuple[str, str]] = set()   # legos whose Item can't be built, logged once
+        self._entry_down_until: dict[tuple[str, str, str], float] = {}   # one entry's keys: none until then
+        self._left_out: set[tuple[str, str]] = set()   # entries whose Item can't be built, logged once
         self.uploads: Uploads | None = manager_def.get("uploads") or uploads_from(
             argo.get("uploads"), self.bucket, self.publisher,
             self.presigner.endpoint if self.presigner else None)
@@ -395,7 +395,7 @@ class ArgoManager(BaseManager):
         snapshot = self.registry.snapshot(*caller.identity())
         if process_id not in snapshot.processes:
             raise UnknownProcessError("Invalid process identifier")
-        return PipelineProcessor.from_legos(process_id, snapshot.processes[process_id], snapshot.legos)
+        return PipelineProcessor.from_entries(process_id, snapshot.processes[process_id], snapshot.entries)
 
     # ---- execute: render and submit, nothing stored here
 
@@ -408,15 +408,15 @@ class ArgoManager(BaseManager):
                 self.usage.room(caller.owner())
             except OverQuota as err:
                 raise OverQuotaToRun(user_msg=f"{err} ({usage_text(err.usage)}): delete data or jobs to run "
-                                              "again") from err
+                                     "again") from err
             except BucketUnavailable as err:
                 LOGGER.warning("execute: the caller's usage can't be read: %s", err)
                 raise StorageUnknown(user_msg="your storage use can't be read right now") from err
         live = self._data_now() if self._reads_data(p) else None
         self._check_data_sources(p.pipeline, live)
         try:
-            memo_keys, hits, legos = self._reuse(p, data_dict, live)
-            workflow = render(p.pipeline, legos, data_dict, self.entrypoints.get, name=job_id, reader=self.reader,
+            memo_keys, hits, entries = self._reuse(p, data_dict, live)
+            workflow = render(p.pipeline, entries, data_dict, self.entrypoints.get, name=job_id, reader=self.reader,
                               labels={caller.OWNER_LABEL: caller.owner()}, keep_days=self.keep_days,
                               owner=caller.owner(), keep=caller.keep(),     # outputs under users/<owner>/runs/
                               memo_keys=memo_keys, hits=hits)
@@ -428,28 +428,28 @@ class ArgoManager(BaseManager):
         for step, keys in json.loads(workflow["metadata"]["annotations"].get("hydrowf/reads", "{}")).items():
             if not policy_fits(self.bucket, keys):
                 raise BadExecuteRequest(user_msg=f"step {step} reads {len(keys)} keys in place: more than one "
-                                                 "step's read keys can cover")
+                                        "step's read keys can cover")
         self.check_inputs(p, data_dict)
         self.runtime.submit(workflow)
         return MIMETYPE, None, JobStatus.accepted
 
     @staticmethod
     def _named_data(pipeline: Pipeline) -> list[tuple[str, str]]:
-        """(id, version) of every data lego a step names ({data: ...})."""
+        """(id, version) of every data source a step names ({data: ...})."""
         return sorted({(source.data.id, source.data.version) for step in pipeline.steps
-                       for source in step.inputs.values() if isinstance(source, DataSource)})
+                       for source in step.inputs.values() if isinstance(source, DataInput)})
 
     def _reads_data(self, p: PipelineProcessor) -> bool:
         """Whether this execution reads the registry's data now: for the data its steps name, or for a memoizable
         tool among its steps (its key counts an s3:// input by the data holding it, `memo` or not; reuse needs it)."""
         if self.registry is None:
             return False
-        tools = {(x.id, x.version): x for x in p.legos if isinstance(x, ToolLego)}
+        tools = {(x.id, x.version): x for x in p.entries if isinstance(x, Tool)}
         memoizable = any(getattr(tools.get(step.tool.key()), "memoizable", False) for step in p.pipeline.steps)
         return bool(self._named_data(p.pipeline)) or memoizable
 
     def _data_now(self) -> list[dict] | None:
-        """The data legos the caller may use as the registry holds them now (data_now, withdrawn ones left out);
+        """The data sources the caller may use as the registry holds them now (data_now, withdrawn ones left out);
         None, logged, when it can't be read."""
         try:
             return self.registry.data_now(caller.identity()[1] or "")
@@ -458,7 +458,7 @@ class ArgoManager(BaseManager):
             return None
 
     def _check_data_sources(self, pipeline: Pipeline, live: list[dict] | None) -> None:
-        """WithdrawnData when a step's {data: {id, version}} isn't among the data legos the caller may use as
+        """WithdrawnData when a step's {data: {id, version}} isn't among the data sources the caller may use as
         the registry holds them now (`live`, _data_now): its owner withdrew it (its bytes are gone), which the
         snapshot, up to `ttl` old, may not show yet. RegistryUnavailable when the registry couldn't be read."""
         named = self._named_data(pipeline)
@@ -467,31 +467,31 @@ class ArgoManager(BaseManager):
         if live is None:
             raise RegistryUnavailable(user_msg="the registry can't be read right now")
         found = {(b.get("id"), b.get("version")) for b in live}
-        gone = [f"{lego_id}@{version}" for lego_id, version in named if (lego_id, version) not in found]
+        gone = [f"{entry_id}@{version}" for entry_id, version in named if (entry_id, version) not in found]
         if gone:
             raise WithdrawnData(user_msg=f"data {', '.join(gone)} was withdrawn by its owner")
 
     # ---- memoization (hydrowf-core design user-data.md 8): keys for every run, reuse when asked
 
     def _reuse(self, p: PipelineProcessor, inputs: dict, live: list[dict] | None
-               ) -> tuple[dict[str, str], dict[str, dict[str, LegoRef]], list[Lego]]:
-        """(the steps' memo keys, the steps reused: {step: {output: data lego}}, the legos to render with: the
+               ) -> tuple[dict[str, str], dict[str, dict[str, EntryRef]], list[Entry]]:
+        """(the steps' memo keys, the steps reused: {step: {output: data source}}, the entries to render with: the
         pipeline's and the reused ones). Keys are computed for every run, so its kept outputs can be reused
         later; reuse needs `memo` and the registry's data now (`live`): without it, every step runs. BadInputs
         for inputs render would refuse."""
-        data = [x for x in usable_legos(live or [], caller.owner()) if isinstance(x, DataLego)]
-        keys = step_keys(p.pipeline, p.legos, inputs, self._input_key(data))
+        data = [x for x in usable_entries(live or [], caller.owner()) if isinstance(x, DataSource)]
+        keys = step_keys(p.pipeline, p.entries, inputs, self._input_key(data))
         if not keys or live is None or not caller.memo():
-            return keys, {}, p.legos
+            return keys, {}, p.entries
         hits, used = self._hits(p, keys, data)
         if not hits:
-            return keys, {}, p.legos
-        by_key = {(x.id, x.version): x for x in p.legos} | {(x.id, x.version): x for x in used}   # the live ones win
+            return keys, {}, p.entries
+        by_key = {(x.id, x.version): x for x in p.entries} | {(x.id, x.version): x for x in used}   # the live ones win
         return keys, hits, list(by_key.values())
 
-    def _input_key(self, data: list[DataLego]) -> InputKey:
+    def _input_key(self, data: list[DataSource]) -> InputKey:
         """core's InputKey for this run: an s3:// input in our bucket counts as (produced_by.key, its output, the
-        path below the lego's location) of the live data lego that holds it (data.holding), when exactly one
+        path below the entry's location) of the live data source that holds it (data.holding), when exactly one
         such answer has a key; None otherwise, and the step reading it always runs."""
         def input_key(url: str) -> tuple[str, str, str] | None:
             try:
@@ -501,7 +501,7 @@ class ArgoManager(BaseManager):
             if bucket != self.bucket or not clean_key(key):
                 return None
             try:
-                holders = datalegos.holding(data, key, self._files().folder if self.presigner else lambda _: None)
+                holders = datasources.holding(data, key, self._files().folder if self.presigner else lambda _: None)
             except BucketUnavailable as err:       # whether a location is a folder can't be told: no key
                 LOGGER.warning("memo key of %s: %s", key, err)
                 return None
@@ -510,49 +510,49 @@ class ArgoManager(BaseManager):
             return found.pop() if len(found) == 1 else None
         return input_key
 
-    def _hits(self, p: PipelineProcessor, keys: dict[str, str], data: list[DataLego]
-              ) -> tuple[dict[str, dict[str, LegoRef]], list[DataLego]]:
-        """The steps whose outputs live data legos hold ({step: {output: lego}}) and those legos: a lego whose
+    def _hits(self, p: PipelineProcessor, keys: dict[str, str], data: list[DataSource]
+              ) -> tuple[dict[str, dict[str, EntryRef]], list[DataSource]]:
+        """The steps whose outputs live data sources hold ({step: {output: entry}}) and those entries: an entry whose
         produced_by is the step's memo key and that output, of the datatype the step writes there (one render
         is given), the caller's own first, then public, then by id and newest version. A step is reused only
         when every output something needs from it (a pipeline output, a kept one, a step's input) has one."""
         me = caller.owner()
-        tools = {(x.id, x.version): x for x in p.legos if isinstance(x, ToolLego)}
-        datatypes = {(x.id, x.version) for x in p.legos if isinstance(x, DatatypeLego)}
+        tools = {(x.id, x.version): x for x in p.entries if isinstance(x, Tool)}
+        datatypes = {(x.id, x.version) for x in p.entries if isinstance(x, DataType)}
         needed = {(link.step, link.output) for link in p.pipeline.outputs.values()}
         needed |= {(src.step, src.output) for step in p.pipeline.steps for src in step.inputs.values()
                    if isinstance(src, Link)}
         needed |= {tuple(ref.split("/", 1)) for ref in caller.keep() if ref.count("/") == 1}
-        candidates: dict[tuple[str, str], list[DataLego]] = {}
-        for lego in sorted(data, key=lambda x: version_key(x.version), reverse=True):    # newest first, then:
-            produced, location = lego.produced_by, lego.location or ""
-            if produced is None or produced.key is None or lego.type.key() not in datatypes or not location:
+        candidates: dict[tuple[str, str], list[DataSource]] = {}
+        for entry in sorted(data, key=lambda x: version_key(x.version), reverse=True):    # newest first, then:
+            produced, location = entry.produced_by, entry.location or ""
+            if produced is None or produced.key is None or entry.type.key() not in datatypes or not location:
                 continue
             # a kept output's own keys, never trusted alone: users/<its owner>/runs/<the job that wrote it>/
-            if not clean_key(location) or not location.startswith(f"users/{lego.owner}/runs/{produced.job}/"):
+            if not clean_key(location) or not location.startswith(f"users/{entry.owner}/runs/{produced.job}/"):
                 continue
-            candidates.setdefault((produced.key, produced.output), []).append(lego)
+            candidates.setdefault((produced.key, produced.output), []).append(entry)
         for found in candidates.values():
             found.sort(key=lambda x: (x.owner != me, x.id))                              # stable: newest stays first
-        hits: dict[str, dict[str, LegoRef]] = {}
-        used: list[DataLego] = []
+        hits: dict[str, dict[str, EntryRef]] = {}
+        used: list[DataSource] = []
         for step in p.pipeline.steps:
             tool = tools.get(step.tool.key())
             if step.name not in keys or tool is None:
                 continue
-            outputs: dict[str, DataLego] = {}
-            for port in tool.outputs:
-                if port.type not in FILE_TYPES or (step.name, port.name) not in needed:
+            outputs: dict[str, DataSource] = {}
+            for param in tool.outputs:
+                if param.type not in FILE_TYPES or (step.name, param.name) not in needed:
                     continue
-                written = chosen_format(step, port)
-                match = next((x for x in candidates.get((keys[step.name], port.name), []) if x.type.id == written),
+                written = chosen_format(step, param)
+                match = next((x for x in candidates.get((keys[step.name], param.name), []) if x.type.id == written),
                              None)
                 if match is None:
                     break
-                outputs[port.name] = match
+                outputs[param.name] = match
             else:
                 if outputs:
-                    hits[step.name] = {out: LegoRef(id=x.id, version=x.version) for out, x in outputs.items()}
+                    hits[step.name] = {out: EntryRef(id=x.id, version=x.version) for out, x in outputs.items()}
                     used += outputs.values()
         return hits, used
 
@@ -567,49 +567,49 @@ class ArgoManager(BaseManager):
         Argo reads inputs with the cluster's own credentials, so this is the only thing between a
         caller and any key in the bucket. A key may be the output of one of the caller's jobs (render
         stores them under users/<owner>/runs/<job id>/, jobs from before it under <job id>/; job id =
-        workflow name), under a shared prefix, or the location of a data lego the caller may use (public,
-        or their own), of one of the port's datatypes.
-        Port defaults come from the registry, not the caller, and aren't checked.
+        workflow name), under a shared prefix, or the location of a data source the caller may use (public,
+        or their own), of one of the parameter's datatypes.
+        Parameter defaults come from the registry, not the caller, and aren't checked.
         """
         me = caller.owner()
-        for port in p.pipeline.inputs:
-            url = data_dict.get(port.name)
-            if url is None or (port.type not in FILE_TYPES and port.type != "dataset"):   # a dataset: read in place
+        for param in p.pipeline.inputs:
+            url = data_dict.get(param.name)
+            if url is None or (param.type not in FILE_TYPES and param.type != "dataset"):   # a dataset: read in place
                 continue
             try:
                 bucket, key = split_s3_url(url)
             except ValueError as err:
-                raise BadExecuteRequest(user_msg=f"input {port.name}: {err}") from err
+                raise BadExecuteRequest(user_msg=f"input {param.name}: {err}") from err
             if bucket != self.bucket:              # render() drops the bucket: Argo would read ours
-                raise BadExecuteRequest(user_msg=f"input {port.name}: inputs are read from s3://{self.bucket}/")
+                raise BadExecuteRequest(user_msg=f"input {param.name}: inputs are read from s3://{self.bucket}/")
             if not clean_key(key):
-                raise BadExecuteRequest(user_msg=f"input {port.name}: a key uses A-Z a-z 0-9 . _ / - only, "
-                                                 "with no empty, . or .. part")
+                raise BadExecuteRequest(user_msg=f"input {param.name}: a key uses A-Z a-z 0-9 . _ / - only, "
+                                        "with no empty, . or .. part")
             may_read, run = self._may_read(key, me)
             if not may_read:
-                legos = self._data_at(key)
-                if not legos:
-                    raise ForbiddenInput(user_msg=f"input {port.name}: {url} is not an output of one of your "
-                                                  "jobs, a shared input or data you may use")
-                if not any(lego.type.id in port.choices for lego in legos):
-                    raise BadExecuteRequest(user_msg=f"input {port.name}: {url} is {legos[0].type.id} data "
-                                                     f"({legos[0].id}@{legos[0].version}); this input takes "
-                                                     f"{', '.join(port.choices)}")
-                run = None                         # someone else's run, maybe: the lego's datatype is what counts
-            if run is not None and (problem := self._type_problem(port, key, run)):
-                raise BadExecuteRequest(user_msg=f"input {port.name}: {problem}")
+                entries = self._data_at(key)
+                if not entries:
+                    raise ForbiddenInput(user_msg=f"input {param.name}: {url} is not an output of one of your "
+                                         "jobs, a shared input or data you may use")
+                if not any(entry.type.id in param.choices for entry in entries):
+                    raise BadExecuteRequest(user_msg=f"input {param.name}: {url} is {entries[0].type.id} data "
+                                            f"({entries[0].id}@{entries[0].version}); this input takes "
+                                            f"{', '.join(param.choices)}")
+                run = None                         # someone else's run, maybe: the entry's datatype is what counts
+            if run is not None and (problem := self._type_problem(param, key, run)):
+                raise BadExecuteRequest(user_msg=f"input {param.name}: {problem}")
 
-    def _data_at(self, key: str) -> list[DataLego]:
-        """The data legos the caller may use (public, or their own with a token) whose location covers `key`
+    def _data_at(self, key: str) -> list[DataSource]:
+        """The data sources the caller may use (public, or their own with a token) whose location covers `key`
         (data.holding; a key under a location that isn't "/"-ended needs the bucket's word, so `downloads`).
         None without a registry. RegistryError or BucketUnavailable, never a pass, when either can't be read."""
         if self.registry is None:
             return []
-        legos = self.registry.snapshot(*caller.identity()).legos
-        return datalegos.holding(legos, key, self._files().folder if self.presigner is not None else lambda _: None)
+        entries = self.registry.snapshot(*caller.identity()).entries
+        return datasources.holding(entries, key, self._files().folder if self.presigner is not None else lambda _: None)
 
-    def _type_problem(self, port: Port, key: str, run: RunStatus) -> str | None:
-        """Why the output at `key` of the caller's job `run` (_may_read's answer) can't feed `port`: its run
+    def _type_problem(self, param: Parameter, key: str, run: RunStatus) -> str | None:
+        """Why the output at `key` of the caller's job `run` (_may_read's answer) can't feed `parameter`: its run
         recorded it as another datatype (hydrowf/step-formats for every step output, a kept intermediate
         one too; hydrowf/formats for pipeline outputs of runs from before it). None when it fits, and when
         nothing is recorded for exactly that key: a run from before formats, or a file inside an output."""
@@ -624,8 +624,8 @@ class ArgoManager(BaseManager):
             if split_s3_url(url)[1].rstrip("/") != key.rstrip("/"):
                 continue
             written = formats.get(name, "").partition("@")[0]
-            if written and written != port.data:
-                return f"{url} is {written} data; this input takes {port.data}"
+            if written and written != param.data:
+                return f"{url} is {written} data; this input takes {param.data}"
         return None
 
     def _may_read(self, key: str, me: str) -> tuple[bool, RunStatus | None]:
@@ -683,7 +683,7 @@ class ArgoManager(BaseManager):
         reused steps read from skipped, and any other step the runner never started is pending while the job
         runs, and skipped once it has finished (a step before it failed)."""
         run = self._run(job_id)
-        found = self.pipeline_legos(run.pipeline, run.labels.get("hydrowf/version", ""))
+        found = self.pipeline_entries(run.pipeline, run.labels.get("hydrowf/version", ""))
         planned = [step.name for step in found[0].steps] if found else []
         cached = {ref.partition("/")[0] for ref in run.cached}
         not_run = {**dict.fromkeys(run.skipped, "skipped"), **dict.fromkeys(cached, "cached")}
@@ -730,9 +730,9 @@ class ArgoManager(BaseManager):
         return {"jobID": job_id, "status": JobStatus.running.value}
 
     def get_job_result(self, job_id: str) -> tuple[str, Any]:
-        """A link per output (result_link); a directory output whose data lego is `driver: stac` with
+        """A link per output (result_link); a directory output whose datatype is `driver: stac` with
         `item_from` also gets its STAC `item`, or an `item_error` saying why there is none. A reused output
-        (hydrowf/cached-outputs) links the data lego reused, named in `data` (reused_result)."""
+        (hydrowf/cached-outputs) links the data source reused, named in `data` (reused_result)."""
         run = self._run(job_id)
         if run.phase != "Succeeded":
             raise JobResultNotFoundError(f"job {job_id} is {run.phase}")
@@ -748,50 +748,50 @@ class ArgoManager(BaseManager):
         return MIMETYPE, results
 
     def reused_result(self, run: RunStatus, name: str, ref: str) -> dict:
-        """Pipeline output `name` of `run`, reused from data lego `ref` (id@version): {"data": ref} and its
-        location's link (result_link), with its STAC item as for an output the run wrote, but typed by the lego's
-        own datatype. The lego is looked up among those the caller may use: one withdrawn since, or never theirs
+        """Pipeline output `name` of `run`, reused from data source `ref` (id@version): {"data": ref} and its
+        location's link (result_link), with its STAC item as for an output the run wrote, but typed by the entry's
+        own datatype. The entry is looked up among those the caller may use: one withdrawn since, or never theirs
         to use (the annotation names it; anyone who may edit workflows could change it), is an `error`."""
-        lego_id, _, version = ref.rpartition("@")
+        entry_id, _, version = ref.rpartition("@")
         try:
-            legos = self._legos()
-            lego = self._reused_lego(legos, lego_id, version)
+            entries = self._entries()
+            entry = self._reused_entry(entries, entry_id, version)
         except (RegistryError, NoData) as err:
             if isinstance(err, RegistryError):
                 LOGGER.warning("results of %s: the registry can't be read: %s", run.name, err)
                 return {"data": ref, "error": "the registry can't be read right now"}
             return {"data": ref, "error": "it was withdrawn, or isn't data you may use"}
-        if lego.location is None or not clean_key(lego.location):
+        if entry.location is None or not clean_key(entry.location):
             return {"data": ref, "error": "it isn't kept in this service's bucket"}
-        url = f"s3://{self.bucket}/{lego.location}"
+        url = f"s3://{self.bucket}/{entry.location}"
         answer = {"data": ref, **result_link(url, self.presigner)}
-        datatype = next((x for x in legos if isinstance(x, DatatypeLego) and (x.id, x.version) == lego.type.key()),
+        datatype = next((x for x in entries if isinstance(x, DataType) and (x.id, x.version) == entry.type.key()),
                         None)
         if (self.presigner is not None and url.endswith("/") and datatype is not None
                 and isinstance(datatype.storage, StacStorage) and datatype.storage.item_from):
             answer.update(self.item_for(run, name, url, datatype))
         return answer
 
-    def _reused_lego(self, legos: list[Lego], lego_id: str, version: str) -> DataLego:
-        """Data lego `lego_id`@`version` among `legos` (the caller's view, up to `ttl` old), else as the registry
+    def _reused_entry(self, entries: list[Entry], entry_id: str, version: str) -> DataSource:
+        """Data source `entry_id`@`version` among `entries` (the caller's view, up to `ttl` old), else as the registry
         holds it now: one published since the view was read, which a run reuses at once (execute reads the
         registry now too). NoData for one withdrawn (data_now leaves it out) or not the caller's to use."""
         try:
-            return datalegos.find(legos, lego_id, version)
+            return datasources.find(entries, entry_id, version)
         except NoData:
             owner, token = caller.identity()
             if not token:
                 raise
-            return datalegos.find(usable_legos(self.registry.data_now(token), owner), lego_id, version)
+            return datasources.find(usable_entries(self.registry.data_now(token), owner), entry_id, version)
 
     def publish_output(self, job_id: str, step: str, output: str, request: object) -> dict:
-        """Publish the caller's kept step output `step`/`output` of job `job_id` as a data lego of theirs
+        """Publish the caller's kept step output `step`/`output` of job `job_id` as a data source of theirs
         (hydrowf-core design user-data.md 4.2): the client names it (`request`: PUBLISH_FIELDS), and
         everything else comes from the run, never from the client: its type (what the step wrote,
         hydrowf/step-formats), its location (the output's own key), and produced_by (this job step, with its
         memo key, hydrowf/step-keys, when it has one). The
-        registry gets it with the caller's token and this service's; the stored lego is returned, and of its
-        refusals only those about the lego (PASSED_THROUGH) reach the client as said. JobNotFoundError for
+        registry gets it with the caller's token and this service's; the stored entry is returned, and of its
+        refusals only those about the entry (PASSED_THROUGH) reach the client as said. JobNotFoundError for
         someone else's job; Unpublishable otherwise."""
         if self.publisher is None:
             raise Unpublishable(404, "this service publishes no kept outputs (no `publish` section)")
@@ -813,22 +813,22 @@ class ArgoManager(BaseManager):
         datatype = run.step_formats.get(ref, "")
         type_id, _, type_version = datatype.rpartition("@")
         memo_key = self._memo_key(run, step)      # a later run whose step has this key may reuse it
-        lego = {**request, "kind": "data", "type": {"id": type_id, "version": type_version}, "location": key,
-                "produced_by": {"job": run.name, "step": step, "output": output,
-                                "pipeline": {"id": run.pipeline, "version": run.labels.get("hydrowf/version", "")},
-                                **({"key": memo_key} if memo_key else {})}}
+        entry = {**request, "kind": "data", "type": {"id": type_id, "version": type_version}, "location": key,
+                 "produced_by": {"job": run.name, "step": step, "output": output,
+                                 "pipeline": {"id": run.pipeline, "version": run.labels.get("hydrowf/version", "")},
+                                 **({"key": memo_key} if memo_key else {})}}
         try:
-            LEGO.validate_python(lego)             # core's own checks first: a clear 422 before the registry
+            ENTRY.validate_python(entry)             # core's own checks first: a clear 422 before the registry
         except ValidationError as err:
             first = err.errors()[0]
-            raise Unpublishable(422, f"{'.'.join(str(p) for p in first['loc']) or 'lego'}: {first['msg']}") from err
-        if stac.needs_period(lego):                # public: its manifest's period, else the request's (none: 422)
+            raise Unpublishable(422, f"{'.'.join(str(p) for p in first['loc']) or 'entry'}: {first['msg']}") from err
+        if stac.needs_period(entry):                # public: its manifest's period, else the request's (none: 422)
             try:
-                item_from = self._item_from(lego["type"])
+                item_from = self._item_from(entry["type"])
             except RegistryError as err:
                 raise Unpublishable(503, "the registry can't be read right now") from err
-            lego = self._with_manifest_period(lego, key, item_from)
-        return stored(self.publisher, lego, caller.identity()[1], f"publishing {ref} of job {job_id}")
+            entry = self._with_manifest_period(entry, key, item_from)
+        return stored(self.publisher, entry, caller.identity()[1], f"publishing {ref} of job {job_id}")
 
     def _memo_key(self, run: RunStatus, step: str) -> str | None:
         """The memo key `run` recorded for `step` (hydrowf/step-keys), when the run's pipeline, as the registry
@@ -837,36 +837,36 @@ class ArgoManager(BaseManager):
         can't have one, not a forged key off one that can. Unpublishable (503) when the registry can't be read."""
         key = run.step_keys.get(step)
         if key and self.registry is not None:
-            try:                                   # an unread registry is a 503, never a lego that lost its key
+            try:                                   # an unread registry is a 503, never an entry that lost its key
                 self.registry.snapshot(*caller.identity())
             except RegistryError as err:
                 raise Unpublishable(503, "the registry can't be read right now") from err
-        found = self.pipeline_legos(run.pipeline, run.labels.get("hydrowf/version", "")) if key else None
+        found = self.pipeline_entries(run.pipeline, run.labels.get("hydrowf/version", "")) if key else None
         if found is None:
             return None
-        pipeline, legos = found
+        pipeline, entries = found
         ref = next((s.tool.key() for s in pipeline.steps if s.name == step), None)
-        tool = next((x for x in legos if isinstance(x, ToolLego) and (x.id, x.version) == ref), None)
+        tool = next((x for x in entries if isinstance(x, Tool) and (x.id, x.version) == ref), None)
         return key if tool is not None and tool.memoizable else None
 
     def _item_from(self, type_ref: object) -> str | None:
         """The manifest name (storage.item_from, a relative key) of the datatype `type_ref` ({id, version}) names,
-        among the legos the caller may use; None when it has none, or isn't found (only `extent` can then say
+        among the entries the caller may use; None when it has none, or isn't found (only `extent` can then say
         when). RegistryError when the registry can't be read."""
         if not isinstance(type_ref, dict) or self.registry is None:
             return None
         wanted = (type_ref.get("id"), type_ref.get("version"))
-        for lego in self._legos():
-            if isinstance(lego, DatatypeLego) and (lego.id, lego.version) == wanted:
-                item_from = lego.storage.item_from if isinstance(lego.storage, StacStorage) else None
+        for entry in self._entries():
+            if isinstance(entry, DataType) and (entry.id, entry.version) == wanted:
+                item_from = entry.storage.item_from if isinstance(entry.storage, StacStorage) else None
                 try:
                     return stac.relative_key(item_from) if item_from else None
                 except ValueError:
                     return None
         return None
 
-    def _with_manifest_period(self, lego: dict, key: str, item_from: str | None) -> dict:
-        """`lego` with the period of the manifest under output `key` (stac.with_period). 422 when there is none,
+    def _with_manifest_period(self, entry: dict, key: str, item_from: str | None) -> dict:
+        """`entry` with the period of the manifest under output `key` (stac.with_period). 422 when there is none,
         or it can't be read here (no `downloads`); 503 when the bucket can't be read."""
         manifest = None
         if item_from is not None and self.presigner is not None:
@@ -878,7 +878,7 @@ class ArgoManager(BaseManager):
                 LOGGER.warning("publishing %s: reading its manifest: %s", key, err)
                 raise Unpublishable(503, "the bucket can't be read right now") from err
         try:
-            return stac.with_period(lego, manifest)
+            return stac.with_period(entry, manifest)
         except ValueError as err:
             raise Unpublishable(422, str(err)) from err
 
@@ -900,42 +900,42 @@ class ArgoManager(BaseManager):
             raise Undeletable(404, "this service deletes no data (it needs `registry`, `uploads` and `downloads`)")
         return self.eraser
 
-    def delete_data(self, lego_id: str, version: str) -> dict:
-        """Withdraw the caller's data lego `lego_id`@`version` in the registry, then delete its bytes (deletes.py):
-        {id, version, deleted (keys), kept_for (other live legos of theirs on a kept output's bytes, which stay)}.
-        Undeletable otherwise; RegistryError when their legos can't be read."""
+    def delete_data(self, entry_id: str, version: str) -> dict:
+        """Withdraw the caller's data source `entry_id`@`version` in the registry, then delete its bytes (deletes.py):
+        {id, version, deleted (keys), kept_for (other live entries of theirs on a kept output's bytes, which stay)}.
+        Undeletable otherwise; RegistryError when their entries can't be read."""
         eraser, (me, token) = self._deleter(), caller.identity()
         try:
-            TypeAdapter(LegoId).validate_python(lego_id)
+            TypeAdapter(EntryId).validate_python(entry_id)
             TypeAdapter(SemVer).validate_python(version)
         except ValidationError as err:
-            raise Undeletable(404, f"no data {lego_id}@{version}") from err
-        body = eraser.stored(lego_id, version, token or "")
+            raise Undeletable(404, f"no data {entry_id}@{version}") from err
+        body = eraser.stored(entry_id, version, token or "")
         if body.get("kind") != "data":
-            raise Undeletable(422, f"{lego_id}@{version} is a {body.get('kind')} lego: only data is deleted")
+            raise Undeletable(422, f"{entry_id}@{version} is a {body.get('kind')} entry: only data is deleted")
         try:
-            lego = DataLego.model_validate(body)
+            entry = DataSource.model_validate(body)
         except ValidationError as err:     # stored by another core: its location can't be trusted to delete
-            LOGGER.warning("deleting %s@%s: the registry's body isn't a data lego here: %s", lego_id, version, err)
+            LOGGER.warning("deleting %s@%s: the registry's body isn't a data source here: %s", entry_id, version, err)
             raise Undeletable(502, "the registry's answer can't be used") from err
         # Before the withdraw, so a refusal changes nothing. The location is checked against the body's id and
-        # version only (core's _check_location): another lego's body would name another lego's bytes.
-        if (lego.id, lego.version) != (lego_id, version):
-            LOGGER.error("deleting %s@%s: the registry answered %s@%s", lego_id, version, lego.id, lego.version)
+        # version only (core's _check_location): another entry's body would name another entry's bytes.
+        if (entry.id, entry.version) != (entry_id, version):
+            LOGGER.error("deleting %s@%s: the registry answered %s@%s", entry_id, version, entry.id, entry.version)
             raise Undeletable(502, "the registry's answer can't be used")
-        location = lego.location
+        location = entry.location
         if location is not None and not self._may_erase(location):
-            LOGGER.error("deleting %s@%s: %s isn't %s's to delete", lego_id, version, location, me)
+            LOGGER.error("deleting %s@%s: %s isn't %s's to delete", entry_id, version, location, me)
             raise Undeletable(502, "its bytes can't be deleted by you")
         parts = (location or "").split("/")
         if parts[0] == "users" and parts[2:3] == ["runs"] and JOB_NAME.fullmatch(parts[3]):
             self._finished(parts[3])       # a kept output (produced_by or not): never under a running job
-        eraser.withdraw(lego_id, version, token or "")
-        answer = {"id": lego_id, "version": version, "deleted": 0, "kept_for": []}
+        eraser.withdraw(entry_id, version, token or "")
+        answer = {"id": entry_id, "version": version, "deleted": 0, "kept_for": []}
         if location is None:               # a URL or Iceberg tables: no bytes of ours
             return answer
         prefix = erased(location)
-        if prefix == location:             # a kept output: another live lego of theirs may name it
+        if prefix == location:             # a kept output: another live entry of theirs may name it
             answer["kept_for"] = self._live_on(location)
         if not answer["kept_for"]:
             try:
@@ -959,7 +959,7 @@ class ArgoManager(BaseManager):
             raise Undeletable(409, f"job {job} is {run.phase}: delete its outputs once it has finished")
 
     def _live_on(self, key: str) -> list[str]:
-        """The caller's live data legos (id@version) whose location shares a key with `key`, as the registry
+        """The caller's live data sources (id@version) whose location shares a key with `key`, as the registry
         holds them now (own_now: only theirs can be under their users/<sub>/runs/). RegistryError, never []
         when it can't be read."""
         me, token = caller.identity()
@@ -978,7 +978,8 @@ class ArgoManager(BaseManager):
     def delete_output(self, job_id: str, step: str, output: str) -> dict:
         """Delete the caller's kept output `step`/`output` of their finished job `job_id`, never published:
         {job, output, deleted (keys)}. JobNotFoundError for someone else's job; Undeletable otherwise (409 while
-        the job runs, or when a live data lego of theirs covers it); RegistryError when their legos can't be read."""
+        the job runs, or when a live data source of theirs covers it); RegistryError when their entries can't be
+        read."""
         eraser = self._deleter()
         run = self._run(job_id)                    # the caller's own job, or a 404
         ref = f"{step}/{output}"
@@ -997,130 +998,130 @@ class ArgoManager(BaseManager):
         live = self._live_on(key)
         if live:
             raise Undeletable(409, f"{ref} is published as {', '.join(live)}: delete that with "
-                                   "DELETE /data/{id}/{version}")
+                              "DELETE /data/{id}/{version}")
         try:
             return {"job": job_id, "output": ref, "deleted": eraser.erase(key)}
         finally:
             self._forget_usage()
 
-    # ---- data legos (data.py): what the registry snapshot shows this caller
+    # ---- data sources (data.py): what the registry snapshot shows this caller
 
-    def _legos(self) -> list[Lego]:
-        """The legos the caller may use (public, and their own with a token). NoData without a registry;
+    def _entries(self) -> list[Entry]:
+        """The entries the caller may use (public, and their own with a token). NoData without a registry;
         RegistryError when it can't be read."""
         if self.registry is None:
-            raise NoData("this service reads no registry: it has no data legos")
-        return self.registry.snapshot(*caller.identity()).legos
+            raise NoData("this service reads no registry: it has no data sources")
+        return self.registry.snapshot(*caller.identity()).entries
 
     def list_datatypes(self) -> list[dict]:
-        return datalegos.datatypes(self._legos())
+        return datasources.datatypes(self._entries())
 
     def list_data(self, base: str, type_id: str | None = None, mine: bool = False) -> list[dict]:
-        """The data legos the caller may use, of datatype `type_id`, only their own with `mine` (NeedsToken
+        """The data sources the caller may use, of datatype `type_id`, only their own with `mine` (NeedsToken
         without a token)."""
         me = caller.identity()[0]
         if mine and me is None:
             raise NeedsToken("owner=me needs a bearer token")
-        return datalegos.data(self._legos(), base, type_id, me if mine else None)
+        return datasources.data(self._entries(), base, type_id, me if mine else None)
 
-    def get_data(self, lego_id: str, version: str, base: str) -> dict:
-        """One data lego as published, with its links and, when it is kept here and downloads are on, its
+    def get_data(self, entry_id: str, version: str, base: str) -> dict:
+        """One data source as published, with its links and, when it is kept here and downloads are on, its
         files (each linked through /data/.../files/{path}). NoData for one the caller may not use."""
-        lego = datalegos.find(self._legos(), lego_id, version)
-        answer = {**lego.model_dump(mode="json", exclude_none=True), **datalegos.summary(lego, base)}
-        if lego.location is not None and self.presigner is not None:
+        entry = datasources.find(self._entries(), entry_id, version)
+        answer = {**entry.model_dump(mode="json", exclude_none=True), **datasources.summary(entry, base)}
+        if entry.location is not None and self.presigner is not None:
             try:
-                answer["files"], answer["truncated"] = self._files().listing(lego, base)
-            except BucketUnavailable as err:        # the lego is the registry's: it answers without its files
-                LOGGER.warning("data %s@%s: its files can't be listed: %s", lego_id, version, err)
+                answer["files"], answer["truncated"] = self._files().listing(entry, base)
+            except BucketUnavailable as err:        # the entry is the registry's: it answers without its files
+                LOGGER.warning("data %s@%s: its files can't be listed: %s", entry_id, version, err)
                 answer["files"], answer["truncated"] = None, None
         return answer
 
-    def _files(self) -> datalegos.Files:
+    def _files(self) -> datasources.Files:
         if self.presigner is None:
             raise NoData("this service hands out no download links (no `downloads` section)")
-        return datalegos.Files(self.bucket, self.presigner, self.shapes)
+        return datasources.Files(self.bucket, self.presigner, self.shapes)
 
-    def data_file_url(self, lego_id: str, version: str, path: str) -> str:
-        """A presigned GET for file `path` of a data lego the caller may use. NoData otherwise, or without
+    def data_file_url(self, entry_id: str, version: str, path: str) -> str:
+        """A presigned GET for file `path` of a data source the caller may use. NoData otherwise, or without
         downloads."""
-        lego = datalegos.hosted(datalegos.find(self._legos(), lego_id, version))
-        return self._files().url(lego, path)
+        entry = datasources.hosted(datasources.find(self._entries(), entry_id, version))
+        return self._files().url(entry, path)
 
-    def data_credentials(self, lego_id: str, version: str) -> dict:
-        """Read keys for a data lego's location (credentials.py), for a caller with a token who may use it.
+    def data_credentials(self, entry_id: str, version: str) -> dict:
+        """Read keys for a data source's location (credentials.py), for a caller with a token who may use it.
         NoData for one they may not, kept elsewhere, or without `downloads` (whether its location is one object
         or a folder can't be told); CredentialsUnavailable without keys to give."""
         caller.owner()                              # a token: keys are never handed out anonymously
-        lego = datalegos.hosted(datalegos.find(self._legos(), lego_id, version))
+        entry = datasources.hosted(datasources.find(self._entries(), entry_id, version))
         if self.vendor is None:
             raise CredentialsUnavailable("this service hands out no read keys (no `credentials` section)")
-        key = self._files().folder(lego) or lego.location or ""
+        key = self._files().folder(entry) or entry.location or ""
         if not clean_key(key):
-            raise NoData(f"{lego_id}@{version}'s location can't be scoped")
+            raise NoData(f"{entry_id}@{version}'s location can't be scoped")
         try:
-            issued = self.vendor.issue(self.bucket, [key], session=f"data-{lego_id}")
+            issued = self.vendor.issue(self.bucket, [key], session=f"data-{entry_id}")
         except ValueError as err:
             raise CredentialsUnavailable(str(err)) from err
         endpoint = self.vendor.endpoint or (self.presigner.endpoint if self.presigner else None)
         return {**issued, "endpoint": endpoint, "region": self.vendor.region, "bucket": self.bucket,
                 "prefixes": [key]}
 
-    # ---- the STAC catalog (catalog.py): Items of the data legos the caller may use
+    # ---- the STAC catalog (catalog.py): Items of the data sources the caller may use
 
     def stac_catalog(self, base: str) -> tuple[list[dict], list[dict]]:
-        """(every Item the caller may see, in paging order; their Collections). One lego whose Item can't be
+        """(every Item the caller may see, in paging order; their Collections). One entry whose Item can't be
         built (a time UTC can't say) is logged and left out, never the catalog. NoData without a registry;
         RegistryError when it can't be read."""
-        legos = self._legos()
-        datatypes = [lego for lego in legos if isinstance(lego, DatatypeLego)]
+        entries = self._entries()
+        datatypes = [entry for entry in entries if isinstance(entry, DataType)]
         by_key = {(d.id, d.version): d for d in datatypes}
         items = []
-        for lego in legos:
-            if not isinstance(lego, DataLego) or lego.tables is not None:
+        for entry in entries:
+            if not isinstance(entry, DataSource) or entry.tables is not None:
                 continue
             try:
-                found = catalog.item(lego, self._contents(lego, by_key.get(lego.type.key())), base, self.bucket)
+                found = catalog.item(entry, self._contents(entry, by_key.get(entry.type.key())), base, self.bucket)
             except (ValueError, OverflowError) as err:
-                if (lego.id, lego.version) not in self._left_out:     # once, not on every request
-                    self._left_out.add((lego.id, lego.version))
-                    LOGGER.warning("catalog: %s@%s is left out: %s", lego.id, lego.version, err)
+                if (entry.id, entry.version) not in self._left_out:     # once, not on every request
+                    self._left_out.add((entry.id, entry.version))
+                    LOGGER.warning("catalog: %s@%s is left out: %s", entry.id, entry.version, err)
                 continue
             if found is not None:
                 items.append(found)
         items = catalog.ordered(items)
         return items, catalog.collections(items, datatypes, base)
 
-    def _contents(self, lego: DataLego, datatype: DatatypeLego | None) -> catalog.Contents:
-        """What a hosted lego holds (catalog.Contents): its manifest (the datatype's item_from) or files, from
+    def _contents(self, entry: DataSource, datatype: DataType | None) -> catalog.Contents:
+        """What a hosted entry holds (catalog.Contents): its manifest (the datatype's item_from) or files, from
         the bucket once per version (a version never changes). Only answers the bucket confirmed are kept; when
         it can't be read, NOTHING (the Item then says what its extent says), and the bucket is left alone for
-        BUCKET_BACKOFF seconds, so an outage doesn't make every request wait on every lego."""
-        if lego.location is None or self.presigner is None:
+        BUCKET_BACKOFF seconds, so an outage doesn't make every request wait on every entry."""
+        if entry.location is None or self.presigner is None:
             return catalog.NOTHING
-        key = (lego.id, lego.version, lego.location)
+        key = (entry.id, entry.version, entry.location)
         if (known := self.contents.get(key)) is not None:
             return known
         now = time.monotonic()
-        if now < self._bucket_down_until or now < self._lego_down_until.get(key, 0):
+        if now < self._bucket_down_until or now < self._entry_down_until.get(key, 0):
             return catalog.NOTHING
         try:
-            folder = self._files().folder(lego)
+            folder = self._files().folder(entry)
             if folder is None:
-                if self.shapes.get((lego.id, lego.version)) is None:   # neither object nor folder yet: landing
+                if self.shapes.get((entry.id, entry.version)) is None:   # neither object nor folder yet: landing
                     self._back_off(key)
                     return catalog.NOTHING
-                found = catalog.Contents(single=lego.location.rsplit("/", 1)[-1])
+                found = catalog.Contents(single=entry.location.rsplit("/", 1)[-1])
             else:
-                found = self._folder_contents(lego, folder, datatype)
+                found = self._folder_contents(entry, folder, datatype)
         except (BucketUnavailable, *S3_ERRORS) as err:
             cause = err.__cause__ if isinstance(err, BucketUnavailable) else err
             status = cause.response.get("ResponseMetadata", {}).get("HTTPStatusCode", 0) \
                 if isinstance(cause, ClientError) else 0
-            if isinstance(cause, ClientError) and status < 500:     # this lego's keys: only it waits
-                LOGGER.info("catalog: %s@%s can't be read: %s", lego.id, lego.version, err)
+            if isinstance(cause, ClientError) and status < 500:     # this entry's keys: only it waits
+                LOGGER.info("catalog: %s@%s can't be read: %s", entry.id, entry.version, err)
                 self._back_off(key)
-            else:                                                 # the bucket: every lego waits
+            else:                                                 # the bucket: every entry waits
                 LOGGER.warning("catalog: the bucket can't be read (no bucket reads for %d s): %s",
                                BUCKET_BACKOFF, err)
                 self._bucket_down_until = now + BUCKET_BACKOFF
@@ -1129,12 +1130,12 @@ class ArgoManager(BaseManager):
         return found
 
     def _back_off(self, key: tuple[str, str, str]) -> None:
-        """Leave one lego's keys alone for BUCKET_BACKOFF seconds (bounded: the oldest are forgotten)."""
-        self._lego_down_until[key] = time.monotonic() + BUCKET_BACKOFF
-        while len(self._lego_down_until) > catalog.MAX_CONTENTS:
-            self._lego_down_until.pop(next(iter(self._lego_down_until)))
+        """Leave one entry's keys alone for BUCKET_BACKOFF seconds (bounded: the oldest are forgotten)."""
+        self._entry_down_until[key] = time.monotonic() + BUCKET_BACKOFF
+        while len(self._entry_down_until) > catalog.MAX_CONTENTS:
+            self._entry_down_until.pop(next(iter(self._entry_down_until)))
 
-    def _folder_contents(self, lego: DataLego, folder: str, datatype: DatatypeLego | None) -> catalog.Contents:
+    def _folder_contents(self, entry: DataSource, folder: str, datatype: DataType | None) -> catalog.Contents:
         item_from = datatype.storage.item_from if datatype and isinstance(datatype.storage, StacStorage) else None
         try:
             item_from = stac.relative_key(item_from) if item_from else None
@@ -1144,7 +1145,7 @@ class ArgoManager(BaseManager):
             try:
                 manifest = stac.read_manifest(self.presigner.lister, self.bucket, folder + item_from)
             except stac.NotAManifest as err:
-                LOGGER.info("catalog: %s@%s: %s", lego.id, lego.version, err)
+                LOGGER.info("catalog: %s@%s: %s", entry.id, entry.version, err)
                 manifest = None
             if manifest is not None:
                 return catalog.from_manifest(manifest, item_from, folder)
@@ -1184,7 +1185,7 @@ class ArgoManager(BaseManager):
         return self.usage.of(caller.owner())
 
     def publish_upload(self, upload_id: str, request: object) -> dict:
-        """The caller's upload `upload_id` published as the data lego `request` names (Uploads.publish)."""
+        """The caller's upload `upload_id` published as the data source `request` names (Uploads.publish)."""
         if self.uploads is None:
             raise NoUploads("this service takes no uploads (no `uploads` section)")
         Uploads.check_owner(caller.owner())
@@ -1241,9 +1242,9 @@ class ArgoManager(BaseManager):
             raise CredentialsUnavailable(f"job {run.name}: an output lies outside the job's own keys")
         return key
 
-    def pipeline_legos(self, pipeline_id: str, version: str) -> tuple[Pipeline, list[Lego]] | None:
+    def pipeline_entries(self, pipeline_id: str, version: str) -> tuple[Pipeline, list[Entry]] | None:
         """The pipeline a run was rendered from (its hydrowf/pipeline and hydrowf/version labels) and the
-        legos it was checked with; None when it is no longer offered."""
+        entries it was checked with; None when it is no longer offered."""
         if self.registry:
             try:
                 snapshot = self.registry.snapshot(*caller.identity())
@@ -1251,7 +1252,7 @@ class ArgoManager(BaseManager):
                 LOGGER.warning("no registry for %s@%s: %s", pipeline_id, version, err)
                 return None
             pipeline = snapshot.processes.get(f"{ogc_id(pipeline_id)}@{version}")
-            return (pipeline, snapshot.legos) if pipeline else None
+            return (pipeline, snapshot.entries) if pipeline else None
         for process_id, conf in self.processes.items():   # the config's resources: build only the match
             ref = (conf.get("processor") or {}).get("pipeline") or {}
             if (ref.get("id"), str(ref.get("version"))) != (pipeline_id, version):
@@ -1261,36 +1262,36 @@ class ArgoManager(BaseManager):
             except (OSError, yaml.YAMLError, RegistryError, ValidationError) as err:   # a broken registry file
                 LOGGER.warning("process %s: %s", process_id, err)
                 return None
-            return (p.pipeline, p.legos) if isinstance(p, PipelineProcessor) else None
+            return (p.pipeline, p.entries) if isinstance(p, PipelineProcessor) else None
         return None
 
-    def output_data(self, run: RunStatus) -> dict[str, DatatypeLego]:
+    def output_data(self, run: RunStatus) -> dict[str, DataType]:
         """Pipeline output name -> its datatype, for the outputs whose datatype has STAC storage with
         `item_from`. The datatype is the one the run recorded (hydrowf/formats: id@version), so a newer
         version published since doesn't change an old job's Item. Runs from before formats, and recorded
         versions no longer offered, fall back to the pipeline's format at the datatype's latest version."""
-        found = self.pipeline_legos(run.pipeline, run.labels.get("hydrowf/version", ""))
+        found = self.pipeline_entries(run.pipeline, run.labels.get("hydrowf/version", ""))
         if found is None:
             return {}
-        pipeline, legos = found
-        by_key = {(x.id, x.version): x for x in legos if isinstance(x, DatatypeLego)}
-        latest = latest_datatypes(legos)
-        written = {**output_formats(pipeline, legos), **run.formats}   # what the run recorded wins
+        pipeline, entries = found
+        by_key = {(x.id, x.version): x for x in entries if isinstance(x, DataType)}
+        latest = latest_datatypes(entries)
+        written = {**output_formats(pipeline, entries), **run.formats}   # what the run recorded wins
         data = {}
         for name, ref in written.items():
             data_id, _, version = ref.partition("@")
-            lego = by_key.get((data_id, version)) or latest.get(data_id)
-            if lego and isinstance(lego.storage, StacStorage) and lego.storage.item_from:
-                data[name] = lego
+            entry = by_key.get((data_id, version)) or latest.get(data_id)
+            if entry and isinstance(entry.storage, StacStorage) and entry.storage.item_from:
+                data[name] = entry
         return data
 
-    def item_for(self, run: RunStatus, name: str, url: str, lego: DatatypeLego) -> dict:
+    def item_for(self, run: RunStatus, name: str, url: str, entry: DataType) -> dict:
         """{"item": <STAC Item>} for the directory output `url`, or {"item_error": <why not>}."""
-        manifest_path = lego.storage.item_from
+        manifest_path = entry.storage.item_from
         try:
             stac.relative_key(manifest_path)
         except ValueError:
-            return {"item_error": f"{lego.id}@{lego.version}: item_from {manifest_path!r} is not a path"}
+            return {"item_error": f"{entry.id}@{entry.version}: item_from {manifest_path!r} is not a path"}
         try:
             raw = self.presigner.read(url + manifest_path, stac.MAX_MANIFEST)
         except ClientError as err:
@@ -1308,7 +1309,7 @@ class ArgoManager(BaseManager):
             return {"item_error": f"{manifest_path} is over {stac.MAX_MANIFEST} bytes"}
         try:
             manifest = stac.Manifest.model_validate_json(raw)
-            return {"item": stac.item(job_id=run.name, output=name, s3_url=url, data=f"{lego.id}@{lego.version}",
+            return {"item": stac.item(job_id=run.name, output=name, s3_url=url, data=f"{entry.id}@{entry.version}",
                                       manifest=manifest, manifest_path=manifest_path,
                                       finished_at=run.finished_at, presigner=self.presigner)}
         except ValidationError as err:

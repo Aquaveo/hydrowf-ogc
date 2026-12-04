@@ -18,7 +18,7 @@ from test_registry_processes import CONFIG, REPO, SHIPPED, SIM, SIM_ID, Clock, b
 from hydrowf_core.auth import BearerAuth
 from hydrowf_ogc import app as service, caller
 from hydrowf_ogc import registry as registry_module
-from hydrowf_ogc.registry import RETRY_AFTER, RegistryError, RemoteRegistry, fetch_legos
+from hydrowf_ogc.registry import RETRY_AFTER, RegistryError, RemoteRegistry, fetch_entries
 
 MINE_ID = "alice/my-flow"               # the caller's own pipeline
 MINE = "alice:my-flow"                  # its process id
@@ -30,7 +30,7 @@ def private(owner=ME, id=MINE_ID, version="0.1.0"):
 
 
 class TokenRegistry:
-    """GET /legos as the registry answers: the public legos, plus the token holder's own (`own` maps a
+    """GET /entries as the registry answers: the public entries, plus the token holder's own (`own` maps a
     sub to the bodies the registry would add for them). `leak` adds bodies to every token's answer: a
     registry answering wrongly."""
 
@@ -82,15 +82,15 @@ def test_a_callers_view_follows_the_public_snapshot_without_waiting_for_their_ow
     registry = remote(fake, ttl=60, clock=clock)
     registry.processes()                                                 # public read at 0
     clock.now = 30
-    registry.processes(ME, token())                                      # own legos read at 30, due at 90
+    registry.processes(ME, token())                                      # own entries read at 30, due at 90
     fake.public.append(body(SIM_ID, "9.0.0"))
     clock.now = 60                                                       # the public snapshot is due
     seen = registry.processes(ME, token())
     assert seen[SIM].version == "9.0.0" and MINE in seen
-    assert len([t for t in fake.tokens if t is not None]) == 1           # their own legos weren't read again
+    assert len([t for t in fake.tokens if t is not None]) == 1           # their own entries weren't read again
 
 
-def test_someone_elses_private_lego_is_left_out_whatever_the_registry_answers():
+def test_someone_elses_private_entry_is_left_out_whatever_the_registry_answers():
     registry = remote(TokenRegistry(leak=[private(owner=SOMEONE)]))
     assert MINE not in registry.processes(ME, token())
 
@@ -177,7 +177,7 @@ def test_the_token_never_reaches_the_log(caplog):
 
 
 @pytest.mark.parametrize("bad", [{"id": ["a"]}, {"version": {"x": 1}}, {"id": None, "version": None}])
-def test_a_malformed_lego_is_left_out_alone_in_both_views(bad):
+def test_a_malformed_entry_is_left_out_alone_in_both_views(bad):
     broken = {**private(), **bad}
     public = remote(lambda url, token=None: copy.deepcopy(SHIPPED) + [{**broken, "visibility": "public"}])
     assert SIM in public.processes()
@@ -228,7 +228,7 @@ def runtime():
 def client(fake, runtime, monkeypatch):
     monkeypatch.setenv("PYGEOAPI_CONFIG", str(CONFIG))
     monkeypatch.setenv("PYGEOAPI_SERVER_URL", URL)
-    monkeypatch.setenv("HYDROWF_REGISTRY", str(REPO / "registry" / "legos.yaml"))
+    monkeypatch.setenv("HYDROWF_REGISTRY", str(REPO / "registry" / "entries.yaml"))
     monkeypatch.delenv("HYDROWF_REGISTRY_URL", raising=False)
     config = get_config()
     manager = config["server"]["manager"]
@@ -290,7 +290,7 @@ def test_fetch_sends_the_token_as_a_bearer_credential(server):  # noqa: F811  (t
     url, routes = server
     seen = []
 
-    def legos(request):
+    def entries(request):
         seen.append(request.headers.get("Authorization"))
         payload = json.dumps([]).encode()
         request.send_response(200)
@@ -298,9 +298,9 @@ def test_fetch_sends_the_token_as_a_bearer_credential(server):  # noqa: F811  (t
         request.end_headers()
         request.wfile.write(payload)
 
-    routes["/legos"] = legos
-    fetch_legos(url, "t0ken")
-    fetch_legos(url)
+    routes["/entries"] = entries
+    fetch_entries(url, "t0ken")
+    fetch_entries(url)
     assert seen == ["Bearer t0ken", None]
 
 

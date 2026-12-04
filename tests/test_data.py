@@ -1,4 +1,4 @@
-"""Reading data legos: /datatypes, /data, one lego with its files, file links and read keys (data.py)."""
+"""Reading data sources: /datatypes, /data, one entry with its files, file links and read keys (data.py)."""
 import copy
 
 import pytest
@@ -13,7 +13,7 @@ from test_manager import ME, SOMEONE, FakeRuntime
 from test_registry_processes import CONFIG, REPO
 
 from hydrowf_core.auth import BearerAuth
-from hydrowf_core.models.lego import DataLego, Port
+from hydrowf_core.models.entries import DataSource, Parameter
 from hydrowf_ogc import app as service
 from hydrowf_ogc import caller
 from hydrowf_ogc.credentials import Vendor
@@ -29,7 +29,7 @@ MINE = {"kind": "data", "id": "alice/my-zarr", "version": "2.0.0", "title": "My 
         "visibility": "owner", "owner": ME, "location": f"users/{ME}/data/alice/my-zarr/2.0.0/c2/"}
 EXTERNAL = {"kind": "data", "id": "bob/noaa", "version": "1.0.0", "title": "NOAA", "type": GPKG,
             "visibility": "public", "owner": SOMEONE, "url": "https://noaa-nwm-pds.s3.amazonaws.com/x.nc"}
-# An upload published with file "f" that also held "f/x": the lego is the object f, not the folder f/
+# An upload published with file "f" that also held "f/x": the entry is the object f, not the folder f/
 BOTH = {"kind": "data", "id": "alice/both", "version": "1.0.0", "title": "f and f/x", "type": GPKG,
         "visibility": "public", "owner": ME, "location": f"users/{ME}/data/alice/both/1.0.0/c3/f"}
 # A kept directory output: a key without "/", the tool's own file names
@@ -107,7 +107,7 @@ def presigner():
 def client(registry, sts, presigner, monkeypatch):
     monkeypatch.setenv("PYGEOAPI_CONFIG", str(CONFIG))
     monkeypatch.setenv("PYGEOAPI_SERVER_URL", URL)
-    monkeypatch.setenv("HYDROWF_REGISTRY", str(REPO / "registry" / "legos.yaml"))
+    monkeypatch.setenv("HYDROWF_REGISTRY", str(REPO / "registry" / "entries.yaml"))
     monkeypatch.delenv("HYDROWF_REGISTRY_URL", raising=False)
     config = get_config()
     manager = config["server"]["manager"]
@@ -123,7 +123,7 @@ def auth(sub=ME):
     return {"Authorization": f"Bearer {token(sub=sub)}"}
 
 
-OURS = {"hydrowf/conus-region", "alice/my-zarr", "bob/noaa"}     # the shipped legos.yaml has data of its own
+OURS = {"hydrowf/conus-region", "alice/my-zarr", "bob/noaa"}     # the shipped entries.yaml has data of its own
 
 
 def ids(answer):
@@ -173,7 +173,7 @@ def test_owner_me_without_a_token_is_a_401(client):
     assert response.status_code == 401 and response.headers["WWW-Authenticate"] == "Bearer"
 
 
-def test_a_summary_links_to_the_lego(client):
+def test_a_summary_links_to_the_entry(client):
     [platform] = [d for d in client.get("/ogc/data").json()["data"] if d["id"] == "hydrowf/conus-region"]
     assert platform["links"][0]["href"] == f"{URL}/data/hydrowf/conus-region/1.0.0"
     assert (platform["owner"], platform["visibility"], platform["hosted"]) == ("tool-authors", "public", True)
@@ -191,17 +191,17 @@ def test_data_that_isnt_public_links_no_item(client):
     assert mine and all(link["rel"] != "item" for d in mine for link in d["links"])
 
 
-# ---- one lego
+# ---- one entry
 
 
-def test_a_one_file_lego_lists_that_file(client):
+def test_a_one_file_entry_lists_that_file(client):
     answer = client.get("/ogc/data/hydrowf/conus-region/1.0.0").json()
     assert answer["location"] == PLATFORM["location"] and answer["truncated"] is False
     assert answer["files"] == [{"path": "region.gpkg", "size": None,
                                 "href": f"{URL}/data/hydrowf/conus-region/1.0.0/files/region.gpkg"}]
 
 
-def test_a_folder_lego_lists_its_files_for_its_owner(client):
+def test_a_folder_entry_lists_its_files_for_its_owner(client):
     answer = client.get("/ogc/data/alice/my-zarr/2.0.0", headers=auth(ME)).json()
     assert [(f["path"], f["size"]) for f in answer["files"]] == [("zarr/.zgroup", 2), ("zarr/0.0", 5)]
 
@@ -219,7 +219,7 @@ def test_external_data_has_its_url_and_no_files(client):
 
 
 def test_a_location_that_is_an_object_is_that_object_even_with_a_folder_beside_it(client, sts):
-    """An upload may hold f and f/x; published with file f, the lego is f: f/x stays out of reach."""
+    """An upload may hold f and f/x; published with file f, the entry is f: f/x stays out of reach."""
     answer = client.get("/ogc/data/alice/both/1.0.0").json()
     assert [f["path"] for f in answer["files"]] == ["f"]
     assert client.get("/ogc/data/alice/both/1.0.0/files/x", follow_redirects=False).status_code == 404
@@ -236,13 +236,13 @@ def test_a_tools_own_file_names_are_listed_escaped_and_served(client):
     assert response.headers["Location"].split("?")[0].endswith("run/out/2026-01-01T00:00 a#b.nc")
 
 
-def test_a_lego_s_shape_is_asked_of_the_bucket_once(client, presigner):
+def test_a_entry_s_shape_is_asked_of_the_bucket_once(client, presigner):
     for _ in range(3):
         client.get("/ogc/data/alice/run/1.0.0/files/x.nc", follow_redirects=False)
     assert presigner.calls.count("head") == 1
 
 
-def test_an_unreachable_bucket_leaves_the_lego_without_files_and_its_links_a_503(client, presigner):
+def test_an_unreachable_bucket_leaves_the_entry_without_files_and_its_links_a_503(client, presigner):
     presigner.down = True
     answer = client.get("/ogc/data/alice/my-zarr/2.0.0", headers=auth(ME))
     assert answer.status_code == 200 and answer.json()["files"] is None and answer.json()["title"] == "My zarr"
@@ -251,9 +251,9 @@ def test_an_unreachable_bucket_leaves_the_lego_without_files_and_its_links_a_503
 
 
 def test_an_answer_the_bucket_didnt_confirm_isnt_kept(presigner):
-    """A lego whose bytes aren't there yet (a copy still landing) is asked about again, not remembered."""
-    late = DataLego.model_validate({"kind": "data", "id": "alice/late", "version": "1.0.0", "title": "late",
-                                    "type": GPKG, "owner": ME, "location": f"users/{ME}/runs/j2/s/late"})
+    """An entry whose bytes aren't there yet (a copy still landing) is asked about again, not remembered."""
+    late = DataSource.model_validate({"kind": "data", "id": "alice/late", "version": "1.0.0", "title": "late",
+                                      "type": GPKG, "owner": ME, "location": f"users/{ME}/runs/j2/s/late"})
     shapes = Shapes()
     files = Files("my-bucket", presigner, shapes)
     assert files.folder(late) is None and shapes.get(("alice/late", "1.0.0")) is None
@@ -290,7 +290,7 @@ def test_a_folder_file_link_is_for_its_owner(client):
         f"users/{ME}/data/alice/my-zarr/2.0.0/c2/zarr/0.0?X-Amz-Signature=sig")
 
 
-@pytest.mark.parametrize("lego, path", [
+@pytest.mark.parametrize("entry, path", [
     ("hydrowf/conus-region/1.0.0", "other.gpkg"),
     ("hydrowf/conus-region/1.0.0", "region.gpkg/"),
     ("hydrowf/conus-region/1.0.0", "%2e%2e/c1/region.gpkg"),          # encoded: httpx would drop a bare ../
@@ -298,8 +298,8 @@ def test_a_folder_file_link_is_for_its_owner(client):
     ("alice/run/1.0.0", "a/%2E/b"),
     ("alice/run/1.0.0", "a//b"),
 ])
-def test_a_path_that_isnt_one_of_its_files_is_a_404(client, lego, path):
-    response = client.get(f"/ogc/data/{lego}/files/{path}", follow_redirects=False)
+def test_a_path_that_isnt_one_of_its_files_is_a_404(client, entry, path):
+    response = client.get(f"/ogc/data/{entry}/files/{path}", follow_redirects=False)
     assert response.status_code == 404
 
 
@@ -323,7 +323,7 @@ def test_external_data_has_no_file_links(client):
 # ---- read keys
 
 
-def test_read_keys_cover_the_lego_folder_only_and_nothing_caches_them(client, sts):
+def test_read_keys_cover_the_entry_folder_only_and_nothing_caches_them(client, sts):
     response = client.get("/ogc/data/alice/my-zarr/2.0.0/credentials", headers=auth(ME))
     assert response.status_code == 200 and response.headers["Cache-Control"] == "no-store"
     assert response.json()["prefixes"] == [MINE["location"]]
@@ -351,16 +351,16 @@ def test_read_keys_are_refused(client, sts, path, headers, status):
 
 
 class Inputs:
-    """What check_inputs reads of a processor: the pipeline's inputs, a file, a directory and a dataset port
-    of `data` (or a file port of `formats`)."""
+    """What check_inputs reads of a processor: the pipeline's inputs, a file, a directory and a dataset parameter
+    of `data` (or a file parameter of `formats`)."""
 
     def __init__(self, data=GPKG["id"], formats=()):
-        ports = ([Port(name="f", type="file", formats=list(formats))] if formats else
-                 [Port(name="f", type="file", data=data), Port(name="d", type="directory", data=data),
-                  Port(name="ds", type="dataset", data=data)])
+        params = ([Parameter(name="f", type="file", formats=list(formats))] if formats else
+                  [Parameter(name="f", type="file", data=data), Parameter(name="d", type="directory", data=data),
+                  Parameter(name="ds", type="dataset", data=data)])
 
         class P:
-            inputs = ports
+            inputs = params
         self.pipeline = P()
 
 
@@ -372,9 +372,9 @@ def inputs_manager(registry=None, presigner=None, runtime=None):
                         "processes": {}})
 
 
-def check(m, key, sub=ME, port="d", processor=None):
+def check(m, key, sub=ME, param="d", processor=None):
     with caller.acting_as(sub, token(sub=sub)):              # execute always has a caller with a token
-        m.check_inputs(processor or Inputs(), {port: f"s3://my-bucket/{key}"})
+        m.check_inputs(processor or Inputs(), {param: f"s3://my-bucket/{key}"})
 
 
 @pytest.mark.parametrize("key, sub", [
@@ -388,24 +388,24 @@ def check(m, key, sub=ME, port="d", processor=None):
     (OUTPUT["location"] + "/2026-01-01T00", SOMEONE),      # ... or a key in it
 ], ids=["public-object", "own-folder", "own-folder-no-slash", "in-own-folder", "file-of-upload", "kept-output",
         "kept-output-folder", "in-kept-output"])
-@pytest.mark.parametrize("port", ["f", "d", "ds"])
-def test_the_location_of_data_the_caller_may_use_is_an_input(registry, presigner, key, sub, port):
-    check(inputs_manager(registry, presigner), key, sub, port)
+@pytest.mark.parametrize("param", ["f", "d", "ds"])
+def test_the_location_of_data_the_caller_may_use_is_an_input(registry, presigner, key, sub, param):
+    check(inputs_manager(registry, presigner), key, sub, param)
 
 
 @pytest.mark.parametrize("key, sub", [
     (MINE["location"], SOMEONE),                           # someone else's private data
-    (BOTH["location"] + "/", SOMEONE),                     # the file as a prefix: f/x is beside the lego
-    (BOTH["location"] + "/x", SOMEONE),                    # beside the file the lego is: not in it
+    (BOTH["location"] + "/", SOMEONE),                     # the file as a prefix: f/x is beside the entry
+    (BOTH["location"] + "/x", SOMEONE),                    # beside the file the entry is: not in it
     (MINE["location"].rstrip("/") + "x/y", ME),            # a sibling that only starts like it
     (f"users/{ME}/data/alice/my-zarr/2.0.0/", ME),         # the folder above it
-    (f"users/{SOMEONE}/runs/j9/run/out", ME),              # a lego whose location isn't its owner's
+    (f"users/{SOMEONE}/runs/j9/run/out", ME),              # an entry whose location isn't its owner's
 ], ids=["theirs-private", "file-as-prefix", "beside-file", "sibling", "parent", "not-the-owners"])
-@pytest.mark.parametrize("port", ["f", "d", "ds"])
-def test_any_other_key_is_still_forbidden(registry, presigner, key, sub, port):
+@pytest.mark.parametrize("param", ["f", "d", "ds"])
+def test_any_other_key_is_still_forbidden(registry, presigner, key, sub, param):
     registry.public.append({**OUTPUT, "id": "alice/stolen", "location": f"users/{SOMEONE}/runs/j9/run/out"})
     with pytest.raises(ForbiddenInput, match="a shared input or data you may use"):
-        check(inputs_manager(registry, presigner), key, sub, port)
+        check(inputs_manager(registry, presigner), key, sub, param)
 
 
 def test_a_key_under_a_location_that_isnt_a_folder_needs_the_bucket(registry):
@@ -421,19 +421,19 @@ def test_a_bucket_that_cant_be_asked_is_never_a_pass(registry, presigner):
 
 def test_data_of_another_datatype_is_a_400(registry):
     with pytest.raises(BadExecuteRequest, match="hydrowf/hydrofabric-gpkg data"):
-        check(inputs_manager(registry), PLATFORM["location"], port="f", processor=Inputs(data="hydrowf/ngen-cng"))
+        check(inputs_manager(registry), PLATFORM["location"], param="f", processor=Inputs(data="hydrowf/ngen-cng"))
 
 
-def test_any_format_of_a_port_takes_the_data(registry):
-    check(inputs_manager(registry), PLATFORM["location"], port="f",
+def test_any_format_of_a_param_takes_the_data(registry):
+    check(inputs_manager(registry), PLATFORM["location"], param="f",
           processor=Inputs(formats=["hydrowf/ngen-cng", GPKG["id"]]))
 
 
-def test_one_of_several_legos_at_a_key_of_the_right_datatype_is_enough(registry):
-    # only a kept output's location names no lego: one output published twice, as two datatypes
+def test_one_of_several_entries_at_a_key_of_the_right_datatype_is_enough(registry):
+    # only a kept output's location names no entry: one output published twice, as two datatypes
     registry.public.append({**OUTPUT, "id": "alice/run-cng", "type": {"id": "hydrowf/ngen-cng", "version": "1.0.0"}})
-    check(inputs_manager(registry), OUTPUT["location"], port="f", processor=Inputs(data="hydrowf/ngen-cng"))
-    check(inputs_manager(registry), OUTPUT["location"], port="f")
+    check(inputs_manager(registry), OUTPUT["location"], param="f", processor=Inputs(data="hydrowf/ngen-cng"))
+    check(inputs_manager(registry), OUTPUT["location"], param="f")
 
 
 def test_an_unreadable_registry_is_never_a_pass(registry):

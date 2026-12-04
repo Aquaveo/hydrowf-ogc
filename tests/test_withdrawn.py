@@ -18,7 +18,7 @@ def withdraw(fake):  # noqa: F811
 
 
 def test_live_data_passes_on_to_render(client):  # noqa: F811
-    response = execute(client)                                 # the shipped lego is Iceberg: render refuses it
+    response = execute(client)                                 # the shipped entry is Iceberg: render refuses it
     assert response.status_code == 400 and "Argo has no driver for it yet" in response.text
 
 

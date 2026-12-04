@@ -1,6 +1,6 @@
 """The step-key vendor: read keys for a running step that reads the bucket in place (hydrowf-core Part D.4).
 
-A step whose dataset ports read our bucket (render's Reader) starts with an init container that POSTs its
+A step whose dataset parameters read our bucket (render's Reader) starts with an init container that POSTs its
 pod's projected service-account token (audience `hydrowf-vendor`) here and writes the answer, an AWS
 credentials file, for the tool. The token says which pod is asking; what the pod may read comes only from
 what render recorded for its step (the workflow's hydrowf/reads), never from the request:

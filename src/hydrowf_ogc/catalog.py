@@ -1,4 +1,4 @@
-"""The STAC catalog under /stac (hydrowf-core design user-data.md 7.2): the data legos the caller may use,
+"""The STAC catalog under /stac (hydrowf-core design user-data.md 7.2): the data sources the caller may use,
 as STAC 1.1 Items in one Collection per datatype, and item search by bbox, intersects, datetime, collections
 and ids.
 
@@ -12,11 +12,11 @@ publishes). Data without one, and Iceberg tables (no files or URL to be an asset
 |------------|--------------------------------------------------------------------------------|
 | Catalog    | the platform                                                                   |
 | Collection | a datatype with Items; id `<ns>:<name>` (ogc_id), its extent their union        |
-| Item       | a data lego; id `<ns>:<name>@<version>`                                         |
+| Item       | a data source; id `<ns>:<name>@<version>`                                         |
 | Assets     | hosted: its manifest's outputs, else its files (first MAX_ITEM_FILES), linked   |
 |            | through /data/{id}/{version}/files/{path}; external: its URL, never fetched     |
 
-What a hosted lego holds comes from the bucket (Contents, kept in ContentsCache by the manager); the functions
+What a hosted entry holds comes from the bucket (Contents, kept in ContentsCache by the manager); the functions
 here only shape answers.
 """
 from __future__ import annotations
@@ -30,7 +30,7 @@ from datetime import datetime
 from typing import Any
 from urllib.parse import quote, urlencode
 
-from hydrowf_core.models.lego import DataLego, DatatypeLego, ogc_id
+from hydrowf_core.models.entries import DataSource, DataType, ogc_id
 from hydrowf_ogc.data import item_id, path_of
 from hydrowf_ogc.registry import version_key
 from hydrowf_ogc.stac import DIRECTORY_FORMATS, MEDIA_TYPES, STAC_VERSION, Manifest, utc_text
@@ -62,7 +62,7 @@ class NotFound(LookupError):
 
 @dataclass(frozen=True)
 class Contents:
-    """What a hosted lego holds, as far as Items say: from its manifest, its period, place and outputs (path,
+    """What a hosted entry holds, as far as Items say: from its manifest, its period, place and outputs (path,
     format, schema; at most MAX_ITEM_FILES); else its files (as many); or the one object it is (`single`). The
     folder (ending in "/") its paths are under, "" for one object or none known. Only this is kept, never the
     whole manifest."""
@@ -113,20 +113,20 @@ class ContentsCache:
 # ---- Items
 
 
-def period(lego: DataLego, contents: Contents) -> tuple[datetime, datetime] | None:
+def period(entry: DataSource, contents: Contents) -> tuple[datetime, datetime] | None:
     """The time an Item is about: its manifest's period, else its extent's; None without either."""
     if contents.start is not None:
         return contents.start, contents.end
-    if lego.extent is not None and lego.extent.start_datetime is not None:
-        return lego.extent.start_datetime, lego.extent.end_datetime
+    if entry.extent is not None and entry.extent.start_datetime is not None:
+        return entry.extent.start_datetime, entry.extent.end_datetime
     return None
 
 
-def place(lego: DataLego, contents: Contents) -> list[float] | None:
+def place(entry: DataSource, contents: Contents) -> list[float] | None:
     if contents.bbox is not None:
         return list(contents.bbox)
-    if lego.extent is not None and lego.extent.bbox is not None:
-        return list(lego.extent.bbox)
+    if entry.extent is not None and entry.extent.bbox is not None:
+        return list(entry.extent.bbox)
     return None
 
 
@@ -134,15 +134,15 @@ def media_type(path: str, fmt: str | None = None) -> str:
     return MEDIA_TYPES.get(fmt or "") or mimetypes.guess_type(path)[0] or "application/octet-stream"
 
 
-def assets(lego: DataLego, contents: Contents, base: str, bucket: str) -> dict[str, dict]:
+def assets(entry: DataSource, contents: Contents, base: str, bucket: str) -> dict[str, dict]:
     """The Item's assets: hosted data's files linked through /data/.../files/ (stable: the link redirects to a
     signed one), a store of many objects (Zarr) by its s3 address; external data's URL as given."""
-    if lego.url is not None:
-        found: dict[str, Any] = {"href": lego.url, "roles": ["data"], "title": lego.title}
-        if lego.url.startswith("s3://"):
+    if entry.url is not None:
+        found: dict[str, Any] = {"href": entry.url, "roles": ["data"], "title": entry.title}
+        if entry.url.startswith("s3://"):
             found["hydrowf:storage"] = "s3"            # no guessed https link: endpoints differ
         return {"data": found}
-    link = f"{base}/{path_of(lego)}/files/"
+    link = f"{base}/{path_of(entry)}/files/"
     if contents.single is not None:
         return {contents.single: {"href": link + quote(contents.single), "type": media_type(contents.single),
                                   "roles": ["data"]}}
@@ -162,40 +162,40 @@ def assets(lego: DataLego, contents: Contents, base: str, bucket: str) -> dict[s
             for path in contents.files}
 
 
-def item(lego: DataLego, contents: Contents, base: str, bucket: str) -> dict | None:
-    """The STAC Item of a data lego, or None when it has no time (or is Iceberg tables). ValueError or
-    OverflowError for a time UTC can't say (the caller skips that one lego)."""
-    if lego.tables is not None or (when := period(lego, contents)) is None:
+def item(entry: DataSource, contents: Contents, base: str, bucket: str) -> dict | None:
+    """The STAC Item of a data source, or None when it has no time (or is Iceberg tables). ValueError or
+    OverflowError for a time UTC can't say (the caller skips that one entry)."""
+    if entry.tables is not None or (when := period(entry, contents)) is None:
         return None
     start, end = when
-    root, collection = f"{base}/stac", ogc_id(lego.type.id)
+    root, collection = f"{base}/stac", ogc_id(entry.type.id)
     properties: dict[str, Any] = {
-        "title": lego.title, "datetime": utc_text(start) if start == end else None,
+        "title": entry.title, "datetime": utc_text(start) if start == end else None,
         "start_datetime": utc_text(start), "end_datetime": utc_text(end),
-        "hydrowf:owner": lego.owner, "hydrowf:type": f"{lego.type.id}@{lego.type.version}",
-        "hydrowf:hosted": lego.location is not None,
+        "hydrowf:owner": entry.owner, "hydrowf:type": f"{entry.type.id}@{entry.type.version}",
+        "hydrowf:hosted": entry.location is not None,
     }
-    if lego.description:
-        properties["description"] = lego.description
-    if lego.produced_by is not None:
-        properties["hydrowf:produced_by"] = lego.produced_by.model_dump(mode="json", exclude_none=True)
+    if entry.description:
+        properties["description"] = entry.description
+    if entry.produced_by is not None:
+        properties["hydrowf:produced_by"] = entry.produced_by.model_dump(mode="json", exclude_none=True)
     if contents.truncated:
         properties["hydrowf:files_truncated"] = True
     found: dict[str, Any] = {
-        "type": "Feature", "stac_version": STAC_VERSION, "id": item_id(lego), "collection": collection,
+        "type": "Feature", "stac_version": STAC_VERSION, "id": item_id(entry), "collection": collection,
         "geometry": None, "properties": properties,
         "links": [
-            {"rel": "self", "type": GEOJSON, "href": f"{root}/collections/{collection}/items/{item_id(lego)}"},
+            {"rel": "self", "type": GEOJSON, "href": f"{root}/collections/{collection}/items/{item_id(entry)}"},
             {"rel": "parent", "type": JSON, "href": f"{root}/collections/{collection}"},
             {"rel": "collection", "type": JSON, "href": f"{root}/collections/{collection}"},
             {"rel": "root", "type": JSON, "href": root},
-            # describedby, not alternate: the lego isn't another STAC form of the Item, and STAC Browser loads
+            # describedby, not alternate: the entry isn't another STAC form of the Item, and STAC Browser loads
             # an alternate JSON link as STAC; this one it lists, and opens in a new tab
-            {"rel": "describedby", "type": JSON, "href": f"{base}/{path_of(lego)}", "title": "the data lego"},
+            {"rel": "describedby", "type": JSON, "href": f"{base}/{path_of(entry)}", "title": "the data source"},
         ],
-        "assets": assets(lego, contents, base, bucket),
+        "assets": assets(entry, contents, base, bucket),
     }
-    if (bbox := place(lego, contents)) is not None:
+    if (bbox := place(entry, contents)) is not None:
         west, south, east, north = bbox
         found["bbox"] = bbox
         found["geometry"] = {"type": "Polygon", "coordinates": [
@@ -206,18 +206,18 @@ def item(lego: DataLego, contents: Contents, base: str, bucket: str) -> dict | N
 # ---- Collections and the landing page
 
 
-def collections(items: list[dict], datatypes: list[DatatypeLego], base: str) -> list[dict]:
+def collections(items: list[dict], datatypes: list[DataType], base: str) -> list[dict]:
     """One Collection per datatype with Items, by id: titled by its newest datatype version the caller may use."""
     by_type: dict[str, list[dict]] = {}
     for found in items:
         by_type.setdefault(found["collection"], []).append(found)
-    named: dict[str, list[DatatypeLego]] = {}
+    named: dict[str, list[DataType]] = {}
     for datatype in datatypes:
         named.setdefault(ogc_id(datatype.id), []).append(datatype)
     return [collection(cid, by_type[cid], named.get(cid, []), base) for cid in sorted(by_type)]
 
 
-def collection(cid: str, items: list[dict], datatypes: list[DatatypeLego], base: str) -> dict:
+def collection(cid: str, items: list[dict], datatypes: list[DataType], base: str) -> dict:
     newest = max(datatypes, key=lambda d: version_key(d.version)) if datatypes else None
     boxes = [found["bbox"] for found in items if "bbox" in found]
     bbox = ([min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)]

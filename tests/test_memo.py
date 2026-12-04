@@ -1,5 +1,5 @@
 """Memoization at execute (hydrowf-core design user-data.md 8): every run records its steps' memo keys, and a step
-whose key a live data lego was written under is reused, not run. The pipelines here are small ones of their own:
+whose key a live data source was written under is reused, not run. The pipelines here are small ones of their own:
 split a text, count its parts, and plot the counts (not memoizable)."""
 import json
 
@@ -79,7 +79,7 @@ TEXT = kept("alice/text", "write", "text", TEXT_KEY)
 TEXT_URL = f"s3://my-bucket/{TEXT['location']}"
 PAIR_COUNTS = {**PAIRING, "id": "hydrowf/words-pair-counts",
                "outputs": {"counts": {"step": "count", "output": "counts"}}}
-LEGOS = [WORDS, LINES, SPLIT, COUNT, PLOT, PAIR, FLOW, COUNTING, PAIRING, PAIR_COUNTS, TEXT]
+ENTRIES = [WORDS, LINES, SPLIT, COUNT, PLOT, PAIR, FLOW, COUNTING, PAIRING, PAIR_COUNTS, TEXT]
 
 
 @pytest.fixture(autouse=True)
@@ -90,7 +90,7 @@ def as_me():
 
 def registry_with(*extra, own=()):
     fake = TokenRegistry(own={ME: list(own)})
-    fake.public = [*LEGOS, *extra]
+    fake.public = [*ENTRIES, *extra]
     return fake
 
 
@@ -138,14 +138,14 @@ def test_an_s3_input_counts_by_the_producer_of_the_data_that_holds_it():
     assert annotation(execute(registry_with(written_again)), "hydrowf/step-keys") == whole   # same answer
 
 
-def test_an_s3_input_no_live_data_lego_holds_makes_its_readers_keyless():
+def test_an_s3_input_no_live_data_source_holds_makes_its_readers_keyless():
     fake = registry_with()
     fake.public = [x for x in fake.public if x is not TEXT]
     fake.own = {ME: [{**TEXT, "produced_by": None, "visibility": "owner"}]}      # an upload: no producer
     assert annotation(execute(fake), "hydrowf/step-keys", {}) == {}
 
 
-# ---- reuse: a live data lego written under the step's key
+# ---- reuse: a live data source written under the step's key
 
 
 def test_a_published_output_of_the_same_key_is_reused_and_its_step_not_run():
@@ -188,7 +188,7 @@ def test_the_callers_own_match_comes_first_then_by_id_and_newest_version():
     pytest.param({"location": "users/someone-else/runs/job-bob-counts/count/counts/"}, id="not-its-owners-space"),
     pytest.param({"visibility": "owner"}, id="someone-elses-private"),
 ])
-def test_a_lego_that_doesnt_fit_isnt_reused(hit):
+def test_a_entry_that_doesnt_fit_isnt_reused(hit):
     counts = {**kept("bob/counts", "count", "counts", keys("hydrowf:words-count")["count"], owner=SOMEONE), **hit}
     fake = registry_with()
     fake.leak = [counts]                                   # in the registry's answer, whatever it should say
@@ -196,29 +196,29 @@ def test_a_lego_that_doesnt_fit_isnt_reused(hit):
     assert steps_run(workflow) == {"split", "count"} and annotation(workflow, "hydrowf/cached") is None
 
 
-def pair_legos(*outputs):
+def pair_entries(*outputs):
     key = keys("hydrowf:words-pair", {"n": 2})["pair"]
     return [kept(f"bob/{out}", "pair", out, key, owner=SOMEONE) for out in outputs]
 
 
-def test_a_step_is_reused_only_when_every_output_the_run_needs_has_a_lego():
-    workflow = execute(registry_with(*pair_legos("left")), "hydrowf:words-pair", {"n": 2})
+def test_a_step_is_reused_only_when_every_output_the_run_needs_has_a_entry():
+    workflow = execute(registry_with(*pair_entries("left")), "hydrowf:words-pair", {"n": 2})
     assert steps_run(workflow) == {"pair", "count"}            # right, a pipeline output, has none: pair runs
     assert annotation(workflow, "hydrowf/cached") is None
-    workflow = execute(registry_with(*pair_legos("left", "right")), "hydrowf:words-pair", {"n": 2})
+    workflow = execute(registry_with(*pair_entries("left", "right")), "hydrowf:words-pair", {"n": 2})
     assert steps_run(workflow) == {"count"}
     assert annotation(workflow, "hydrowf/cached") == {"pair/left": "bob/left@1.0.0", "pair/right": "bob/right@1.0.0"}
 
 
-def test_a_kept_output_without_a_lego_keeps_its_step_running():
+def test_a_kept_output_without_a_entry_keeps_its_step_running():
     counts = kept("bob/counts", "count", "counts", keys("hydrowf:words-pair", {"n": 2})["count"], owner=SOMEONE)
-    workflow = execute(registry_with(counts, *pair_legos("left", "right")), "hydrowf:words-pair", {"n": 2})
-    assert steps_run(workflow) == set()                        # every needed output has a lego
-    workflow = execute(registry_with(*pair_legos("left")), "hydrowf:words-pair-counts", {"n": 2})
+    workflow = execute(registry_with(counts, *pair_entries("left", "right")), "hydrowf:words-pair", {"n": 2})
+    assert steps_run(workflow) == set()                        # every needed output has an entry
+    workflow = execute(registry_with(*pair_entries("left")), "hydrowf:words-pair-counts", {"n": 2})
     assert steps_run(workflow) == {"count"}                    # right isn't needed here: left is enough
-    workflow = execute(registry_with(*pair_legos("left")), "hydrowf:words-pair-counts", {"n": 2},
+    workflow = execute(registry_with(*pair_entries("left")), "hydrowf:words-pair-counts", {"n": 2},
                        keep=["pair/right"])
-    assert steps_run(workflow) == {"pair", "count"}            # kept, right needs a lego it hasn't: pair runs
+    assert steps_run(workflow) == {"pair", "count"}            # kept, right needs an entry it hasn't: pair runs
 
 
 def test_a_withdrawn_output_isnt_reused_whatever_the_snapshot_shows():
@@ -240,7 +240,7 @@ def test_memo_false_runs_every_step_and_still_records_the_keys():
 
 
 def test_a_registry_that_cant_be_read_now_runs_every_step():
-    fake = registry_with(*pair_legos("left", "right"))
+    fake = registry_with(*pair_entries("left", "right"))
     m = manager_for(fake)
     m.execute_process("hydrowf:words-pair", {"n": 2})
     assert steps_run(m.runtime.submitted.pop()) == {"count"}    # pair reused while the registry answers
@@ -274,14 +274,14 @@ def reused_run(phase="Succeeded", steps=None, **fields):
     return RunStatus(JOB, phase, "", steps or {}, pipeline="hydrowf/words-flow", labels=LABELS, **fields)
 
 
-def test_a_reused_step_is_cached_naming_its_lego_and_one_only_it_read_from_skipped():
+def test_a_reused_step_is_cached_naming_its_entry_and_one_only_it_read_from_skipped():
     run = reused_run("Running", {"plot": "Running"}, cached={"count/counts": "bob/counts@1.0.0"}, skipped=["split"])
     answer = manager_for(registry_with(), StepRuntime([run])).get_job_steps(JOB)
     assert answer["steps"] == {"split": "skipped", "count": "cached", "plot": "running"}
     assert answer["cached"] == {"count/counts": "bob/counts@1.0.0"}
 
 
-def test_a_reused_pipeline_output_links_the_lego_it_reused():
+def test_a_reused_pipeline_output_links_the_entry_it_reused():
     run = reused_run(cached={"count/counts": "bob/counts@1.0.0"}, cached_outputs={"counts": "bob/counts@1.0.0"})
     results = manager_for(registry_with(COUNTS), StepRuntime([run])).get_job_result(JOB)[1]
     assert results == {"counts": {"data": "bob/counts@1.0.0", "href": f"s3://my-bucket/{COUNTS['location']}"}}
@@ -294,7 +294,7 @@ def test_a_reused_output_published_after_the_callers_view_was_read_is_found(visi
     fake = registry_with()
     run = reused_run(cached_outputs={"counts": "alice/counts@1.0.0"})
     m = manager_for(fake, StepRuntime([run]))
-    assert "error" in m.get_job_result(JOB)[1]["counts"]          # the view is read, without the lego
+    assert "error" in m.get_job_result(JOB)[1]["counts"]          # the view is read, without the entry
     mine = kept("alice/counts", "count", "counts", "b" * 64, visibility=visibility)
     fake.public.append(mine) if visibility == "public" else fake.own[ME].append(mine)
     results = m.get_job_result(JOB)[1]
@@ -315,7 +315,7 @@ def test_read_keys_for_a_job_whose_outputs_were_all_reused_point_at_the_data():
 
 
 def published(step, output):
-    """The lego publishing `step`/`output` of a run that recorded a memo key for every step, memoizable or not."""
+    """The entry publishing `step`/`output` of a run that recorded a memo key for every step, memoizable or not."""
     key = f"users/{ME}/runs/{JOB}/{step}/{output}/"
     run = reused_run(keep=[f"{step}/{output}"], step_formats={f"{step}/{output}": "hydrowf/words@1.0.0"},
                      step_keys={"split": "d" * 64, "count": "c" * 64, "plot": "e" * 64})
@@ -323,8 +323,8 @@ def published(step, output):
     m = manager_for(registry_with(), StepRuntime([run], step_outputs=outputs))
     m.publisher = FakePublisher()
     m.publish_output(JOB, step, output, {"id": "alice/out", "version": "1.0.0", "title": "Out"})
-    [(lego, _)] = m.publisher.sent
-    return lego
+    [(entry, _)] = m.publisher.sent
+    return entry
 
 
 def test_a_published_kept_output_carries_its_steps_memo_key():

@@ -1,35 +1,35 @@
-"""Where the processes' legos come from: a YAML file, or the hydrowf-registry service.
+"""Where the processes' entries come from: a YAML file, or the hydrowf-registry service.
 
-A file (`load_legos`) is checked as a whole (hydrowf_core.registry.check) when it is loaded, so a broken
+A file (`load_entries`) is checked as a whole (hydrowf_core.registry.check) when it is loaded, so a broken
 file fails at startup instead of on a user's request.
 
-The service (`RemoteRegistry`) is read over HTTP: its public legos, one request, kept for `ttl` seconds.
+The service (`RemoteRegistry`) is read over HTTP: its public entries, one request, kept for `ttl` seconds.
 
     registry = RemoteRegistry("http://hydrowf-registry:8000", ttl=60)
     registry.processes()      # {"hydrowf:ngiab-simulation": Pipeline, "hydrowf:ngiab-simulation@0.2.0": ...}
-    registry.legos()          # every public lego that validates, for render() and the descriptions
+    registry.entries()          # every public entry that validates, for render() and the descriptions
     registry.processes(owner, token)    # the same, plus the caller's own pipelines
 
-Each pipeline version is a process `<ns>:<name>@<version>`, and `<ns>:<name>` is its latest version (a lego
+Each pipeline version is a process `<ns>:<name>@<version>`, and `<ns>:<name>` is its latest version (an entry
 id `<ns>/<name>` as one URL path segment: core's ogc_id). Anonymously,
-only public legos are used, whatever the service answers. With a caller (their owner id and verified
-bearer token), the registry is read with their token, as it answers them: public legos and their own.
-Of those, a lego that isn't public is kept only when its owner is the caller, whatever the service
+only public entries are used, whatever the service answers. With a caller (their owner id and verified
+bearer token), the registry is read with their token, as it answers them: public entries and their own.
+Of those, an entry that isn't public is kept only when its owner is the caller, whatever the service
 answers; an id's namespace is its owner's (the registry decides who publishes under it), so a caller's id
 never shadows another's.
 A caller's view is kept for `ttl` seconds too, for at most MAX_CALLERS callers at once. The token goes to
 the configured registry URL only, nothing is followed; over an http:// URL (an in-cluster Service), it
 crosses the cluster network unencrypted: use https, or keep that network private.
 
-A lego that doesn't validate with this hydrowf-core, or a pipeline whose tools aren't among the legos
+An entry that doesn't validate with this hydrowf-core, or a pipeline whose tools aren't among the entries
 the caller may use, is left out and logged: one bad entry never takes the others down.
 
 Once there is a snapshot, refreshing never holds requests up: one thread refreshes while the others
 keep the current snapshot. Before the first one, requests wait for the first read, which is bounded (see
-fetch_legos): at most MAX_BYTES, http(s) only, no redirects, and cut at DEADLINE seconds once
+fetch_entries): at most MAX_BYTES, http(s) only, no redirects, and cut at DEADLINE seconds once
 connected. When the service can't be reached, the last snapshot is served; before any, RegistryError, and
 the next try waits RETRY_AFTER seconds (or `ttl`, if shorter) instead of happening on every request.
-Versions are immutable and never deleted, so a cached lego is never wrong; only new ones wait up to `ttl`.
+Versions are immutable and never deleted, so a cached entry is never wrong; only new ones wait up to `ttl`.
 """
 from __future__ import annotations
 
@@ -48,14 +48,14 @@ from urllib.parse import urlsplit
 import yaml
 from pydantic import TypeAdapter, ValidationError
 
-from hydrowf_core.models import LEGOS, Pipeline
-from hydrowf_core.models.lego import Lego, Visibility, ogc_id
+from hydrowf_core.models import ENTRIES, Pipeline
+from hydrowf_core.models.entries import Entry, Visibility, ogc_id
 from hydrowf_core.registry import check
 from hydrowf_core.registry.validate import check_pipeline
 from hydrowf_ogc import caller
 
 LOGGER = logging.getLogger(__name__)
-LEGO = TypeAdapter(Lego)
+ENTRY = TypeAdapter(Entry)
 TIMEOUT = 5                               # seconds for each socket operation
 DEADLINE = 15                             # seconds for a whole read of the registry
 MAX_BYTES = 32 * 1024 * 1024              # a registry answer bigger than this is refused
@@ -64,19 +64,19 @@ MAX_CALLERS = 256                         # callers whose own view is kept at on
 
 
 class RegistryError(ValueError):
-    """The registry has problems, can't be read, or doesn't hold the lego asked for."""
+    """The registry has problems, can't be read, or doesn't hold the entry asked for."""
 
 
-def load_legos(path: str | Path) -> list[Lego]:
-    legos = LEGOS.validate_python(yaml.safe_load(Path(path).read_text()))
-    problems = check(legos)
+def load_entries(path: str | Path) -> list[Entry]:
+    entries = ENTRIES.validate_python(yaml.safe_load(Path(path).read_text()))
+    problems = check(entries)
     if problems:
         raise RegistryError(f"{path}: " + "; ".join(problems))
-    return legos
+    return entries
 
 
-def find_pipeline(legos: list[Lego], id: str, version: str) -> Pipeline:
-    found = next((x for x in legos if isinstance(x, Pipeline) and (x.id, x.version) == (id, version)), None)
+def find_pipeline(entries: list[Entry], id: str, version: str) -> Pipeline:
+    found = next((x for x in entries if isinstance(x, Pipeline) and (x.id, x.version) == (id, version)), None)
     if found is None:
         raise RegistryError(f"pipeline {id}@{version} is not in the registry")
     return found
@@ -92,36 +92,36 @@ def version_key(version: str) -> tuple:
 
 @dataclass(frozen=True)
 class Snapshot:
-    legos: list[Lego]                      # every lego that validates and the caller may use
+    entries: list[Entry]                      # every entry that validates and the caller may use
     processes: dict[str, Pipeline]         # process id -> pipeline
 
 
-def usable_legos(bodies: object, owner: str | None = None) -> list[Lego]:
-    """The legos in the registry's answer that validate here and that `owner` may use: public ones, and
+def usable_entries(bodies: object, owner: str | None = None) -> list[Entry]:
+    """The entries in the registry's answer that validate here and that `owner` may use: public ones, and
     with an owner, the owner's own. A body that isn't one is left out alone (and logged)."""
     if not isinstance(bodies, list):
-        raise RegistryError(f"the registry answered {type(bodies).__name__}, not a list of legos")
-    legos: list[Lego] = []
+        raise RegistryError(f"the registry answered {type(bodies).__name__}, not a list of entries")
+    entries: list[Entry] = []
     for body in bodies:
         if not isinstance(body, dict):
-            LOGGER.warning("registry answer: an element that isn't a lego left out")
+            LOGGER.warning("registry answer: an element that isn't an entry left out")
             continue
         try:
-            lego = LEGO.validate_python(body)
+            entry = ENTRY.validate_python(body)
         except ValidationError as err:
-            LOGGER.warning("registry lego %s@%s left out: it doesn't validate here: %s",
+            LOGGER.warning("registry entry %s@%s left out: it doesn't validate here: %s",
                            str(body.get("id"))[:80], str(body.get("version"))[:40], err)
             continue
-        # never trust the answer for this: someone else's private lego is never run for this caller
-        if lego.visibility != Visibility.PUBLIC and (owner is None or lego.owner != owner):
-            LOGGER.warning("registry lego %s@%s left out: it isn't public%s", lego.id, lego.version,
+        # never trust the answer for this: someone else's private entry is never run for this caller
+        if entry.visibility != Visibility.PUBLIC and (owner is None or entry.owner != owner):
+            LOGGER.warning("registry entry %s@%s left out: it isn't public%s", entry.id, entry.version,
                            " or the caller's" if owner else "")
             continue
-        legos.append(lego)
-    return legos
+        entries.append(entry)
+    return entries
 
 
-def processes_of(pipelines: list[Pipeline], by_key: Mapping[tuple[str, str], Lego]) -> dict[str, Pipeline]:
+def processes_of(pipelines: list[Pipeline], by_key: Mapping[tuple[str, str], Entry]) -> dict[str, Pipeline]:
     """Process id -> pipeline for the pipelines whose tools and data are in `by_key`: `<ns>:<name>@<version>`
     for each version, and `<ns>:<name>` for the latest (a process id is one URL path segment: core's ogc_id)."""
     usable = []
@@ -139,45 +139,45 @@ def processes_of(pipelines: list[Pipeline], by_key: Mapping[tuple[str, str], Leg
 
 
 def snapshot_of(bodies: object) -> Snapshot:
-    """The public legos and processes in an anonymous answer."""
-    legos = usable_legos(bodies)
-    by_key = {(lego.id, lego.version): lego for lego in legos}
-    return Snapshot(legos, processes_of([x for x in legos if isinstance(x, Pipeline)], by_key))
+    """The public entries and processes in an anonymous answer."""
+    entries = usable_entries(bodies)
+    by_key = {(entry.id, entry.version): entry for entry in entries}
+    return Snapshot(entries, processes_of([x for x in entries if isinstance(x, Pipeline)], by_key))
 
 
-def own_legos(bodies: object, owner: str) -> list[Lego]:
-    """`owner`'s own legos in the answer the registry gave their token: only the bodies that aren't public
+def own_entries(bodies: object, owner: str) -> list[Entry]:
+    """`owner`'s own entries in the answer the registry gave their token: only the bodies that aren't public
     are read (the public ones are the public snapshot's, validated and logged once, not for every caller)."""
     if not isinstance(bodies, list):
-        raise RegistryError(f"the registry answered {type(bodies).__name__}, not a list of legos")
-    return usable_legos([b for b in bodies if isinstance(b, dict) and b.get("visibility") != Visibility.PUBLIC.value],
-                        owner)
+        raise RegistryError(f"the registry answered {type(bodies).__name__}, not a list of entries")
+    return usable_entries([b for b in bodies if isinstance(b, dict) and b.get("visibility") != Visibility.PUBLIC.value],
+                          owner)
 
 
-def combine(public: Snapshot, own: list[Lego]) -> Snapshot:
-    """The public snapshot plus a caller's own legos. One id may have public and private versions (the
+def combine(public: Snapshot, own: list[Entry]) -> Snapshot:
+    """The public snapshot plus a caller's own entries. One id may have public and private versions (the
     registry decides visibility per version), so each own id's `<ns>:<name>` is its latest version of either."""
     if not own:
         return public
-    legos = public.legos + own
-    by_key = {(lego.id, lego.version): lego for lego in legos}
+    entries = public.entries + own
+    by_key = {(entry.id, entry.version): entry for entry in entries}
     mine = processes_of([x for x in own if isinstance(x, Pipeline)], by_key)
     processes = {**public.processes, **{key: p for key, p in mine.items() if key != ogc_id(p.id)}}   # versions
     for pipeline_id in {p.id for p in mine.values()}:
         versions = [p for p in processes.values() if p.id == pipeline_id]
         processes[ogc_id(pipeline_id)] = max(versions, key=lambda p: version_key(p.version))
-    return Snapshot(legos, processes)
+    return Snapshot(entries, processes)
 
 
 @dataclass
 class _View:
-    """One caller's own legos (None before the first read), when to read them again, the lock that lets
+    """One caller's own entries (None before the first read), when to read them again, the lock that lets
     one request read them while the others are served, and the last combination with the public snapshot
     (public, own, combined): rebuilt only when either changes."""
     lock: threading.Lock = field(default_factory=threading.Lock)
-    own: list[Lego] | None = None
+    own: list[Entry] | None = None
     read_again: float = 0.0
-    combined: tuple[Snapshot, list[Lego], Snapshot] | None = None
+    combined: tuple[Snapshot, list[Entry], Snapshot] | None = None
 
     def with_public(self, public: Snapshot) -> Snapshot:
         own, last = self.own or [], self.combined
@@ -225,8 +225,8 @@ class _Watchdog:
         self._timer.cancel()
 
 
-def fetch_legos(url: str, token: str | None = None) -> object:
-    """GET <url>/legos: the legos the registry shows to the holder of `token` (public ones and their own),
+def fetch_entries(url: str, token: str | None = None) -> object:
+    """GET <url>/entries: the entries the registry shows to the holder of `token` (public ones and their own),
     or anonymously, without a token: the public ones. The token goes to `url` only: nothing is followed.
 
     http(s) only; a redirect or any status but 200 is a RegistryError (nothing is followed), and so is an
@@ -253,7 +253,7 @@ def fetch_legos(url: str, token: str | None = None) -> object:
         if watchdog.expired.is_set():      # the deadline passed while connecting: the cut missed this socket
             raise RegistryError(too_slow)
         headers = {"Accept": "application/json", **({"Authorization": f"Bearer {token}"} if token else {})}
-        connection.request("GET", parts.path.rstrip("/") + "/legos", headers=headers)
+        connection.request("GET", parts.path.rstrip("/") + "/entries", headers=headers)
         response = connection.getresponse()
         if response.status != 200:
             raise RegistryError(f"the registry answered {response.status} {response.reason}")
@@ -282,7 +282,7 @@ def fetch_legos(url: str, token: str | None = None) -> object:
 
 
 class RemoteRegistry:
-    def __init__(self, url: str, ttl: float = 60, fetch: Callable[..., object] = fetch_legos,
+    def __init__(self, url: str, ttl: float = 60, fetch: Callable[..., object] = fetch_entries,
                  clock: Callable[[], float] = time.monotonic):
         self.url, self.ttl, self._fetch, self._clock = url, ttl, fetch, clock
         self._snapshot: Snapshot | None = None
@@ -305,7 +305,7 @@ class RemoteRegistry:
             self._last_error = None
         except Exception as err:           # unreachable, too slow, a bad answer
             self._last_error = err
-            LOGGER.error("the lego registry at %s can't be read%s: %s", self.url,
+            LOGGER.error("the entry registry at %s can't be read%s: %s", self.url,
                          "; serving the last snapshot" if self._snapshot else "", err)
         finally:
             self._tried_at = self._clock()
@@ -316,10 +316,10 @@ class RemoteRegistry:
         return self.caller_snapshot(owner, token, public) if owner and token else public
 
     def caller_snapshot(self, owner: str, token: str, public: Snapshot) -> Snapshot:
-        """The registry as `owner` sees it: the current public snapshot plus their own legos, read with
+        """The registry as `owner` sees it: the current public snapshot plus their own entries, read with
         their token and kept for `ttl` seconds. Like the public snapshot, a refresh never holds requests up:
-        one of the caller's requests reads while the others get their current legos. Before the first read,
-        their requests wait for that one read. When it can't be read, their last legos are kept (none before
+        one of the caller's requests reads while the others get their current entries. Before the first read,
+        their requests wait for that one read. When it can't be read, their last entries are kept (none before
         any: the public view), and they are read again after RETRY_AFTER seconds (or `ttl`, if shorter)."""
         with self._callers_lock:
             view = self._callers.get(owner)
@@ -342,24 +342,24 @@ class RemoteRegistry:
         return view.with_public(public)
 
     def _read_own(self, view: _View, owner: str, token: str) -> None:
-        """Read `owner`'s own legos once (the caller holds view.lock). A failure keeps the ones they had."""
+        """Read `owner`'s own entries once (the caller holds view.lock). A failure keeps the ones they had."""
         try:
-            view.own = own_legos(self._fetch(self.url, token), owner)
+            view.own = own_entries(self._fetch(self.url, token), owner)
             view.read_again = self._clock() + self.ttl
         except Exception as err:           # unreachable, too slow, refused, a bad answer
             # a RegistryError's message is ours and never holds the token; anything else: its type only
             why = str(err) if isinstance(err, RegistryError) else type(err).__name__
-            LOGGER.error("the lego registry at %s can't be read for a caller; serving their %s view: %s",
+            LOGGER.error("the entry registry at %s can't be read for a caller; serving their %s view: %s",
                          self.url, "last" if view.own is not None else "public", why)
             view.own = view.own if view.own is not None else []
             view.read_again = self._clock() + min(self.ttl, RETRY_AFTER)
 
     def own_now(self, owner: str, token: str) -> list[dict]:
-        """`owner`'s data legos as the registry holds them now (data_now): whether bytes may be deleted."""
+        """`owner`'s data sources as the registry holds them now (data_now): whether bytes may be deleted."""
         return [b for b in self.data_now(token) if b.get("owner") == owner]
 
     def data_now(self, token: str) -> list[dict]:
-        """The data legos the holder of `token` may use (public, and their own) as the registry holds them now
+        """The data sources the holder of `token` may use (public, and their own) as the registry holds them now
         (withdrawn ones left out), never cached: for a decision a view up to `ttl` old can't make. The bodies
         as stored. RegistryError when it can't be read: never an empty answer."""
         try:
@@ -367,9 +367,9 @@ class RemoteRegistry:
         except RegistryError:
             raise
         except Exception as err:           # unreachable, refused: its type only (never the token)
-            raise RegistryError(f"the lego registry at {self.url} can't be read: {type(err).__name__}") from err
+            raise RegistryError(f"the entry registry at {self.url} can't be read: {type(err).__name__}") from err
         if not isinstance(bodies, list):
-            raise RegistryError(f"the registry answered {type(bodies).__name__}, not a list of legos")
+            raise RegistryError(f"the registry answered {type(bodies).__name__}, not a list of entries")
         return [b for b in bodies if isinstance(b, dict) and b.get("kind") == "data"]
 
     def public_snapshot(self) -> Snapshot:
@@ -386,11 +386,11 @@ class RemoteRegistry:
                     if self._snapshot is None and self._due():
                         self._refresh()
         if self._snapshot is None:
-            raise RegistryError(f"the lego registry at {self.url} can't be read: {self._last_error}")
+            raise RegistryError(f"the entry registry at {self.url} can't be read: {self._last_error}")
         return self._snapshot
 
-    def legos(self, owner: str | None = None, token: str | None = None) -> list[Lego]:
-        return self.snapshot(owner, token).legos
+    def entries(self, owner: str | None = None, token: str | None = None) -> list[Entry]:
+        return self.snapshot(owner, token).entries
 
     def processes(self, owner: str | None = None, token: str | None = None) -> dict[str, Pipeline]:
         return self.snapshot(owner, token).processes

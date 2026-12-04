@@ -21,7 +21,7 @@ from hydrowf_ogc.downloads import Presigner
 from hydrowf_ogc.manager import (ArgoManager, BadExecuteRequest, ForbiddenInput, job_dict, keep_days,
                                  result_link, shared_prefixes)
 
-REGISTRY = Path(__file__).parent / "fixtures" / "legos.yaml"
+REGISTRY = Path(__file__).parent / "fixtures" / "entries.yaml"
 PROCESSOR = {
     "name": "hydrowf_ogc.processor.PipelineProcessor",
     "registry": str(REGISTRY),
@@ -532,7 +532,7 @@ def test_a_compressed_file_is_typed_by_its_compression():
     assert link["type"] == "application/gzip"
 
 
-# ---- STAC Items: a directory output whose data lego is driver: stac carries the Item of its manifest.json
+# ---- STAC Items: a directory output whose datatype is driver: stac carries the Item of its manifest.json
 
 
 class StubS3(StubLister):
@@ -632,12 +632,12 @@ def test_without_downloads_no_manifest_is_read():
 
 def registry_where_cng(tmp_path, *storages):
     """The fixture registry with ngen-cng's storage replaced: one version per storage, 1.0.0, 2.0.0, ..."""
-    legos = yaml.safe_load(REGISTRY.read_text())
-    cng = next(lego for lego in legos if lego["id"] == "hydrowf/ngen-cng")
-    legos.remove(cng)
-    legos += [{**cng, "version": f"{n + 1}.0.0", "storage": storage} for n, storage in enumerate(storages)]
-    path = tmp_path / "legos.yaml"
-    path.write_text(yaml.safe_dump(legos))
+    entries = yaml.safe_load(REGISTRY.read_text())
+    cng = next(entry for entry in entries if entry["id"] == "hydrowf/ngen-cng")
+    entries.remove(cng)
+    entries += [{**cng, "version": f"{n + 1}.0.0", "storage": storage} for n, storage in enumerate(storages)]
+    path = tmp_path / "entries.yaml"
+    path.write_text(yaml.safe_dump(entries))
     return path
 
 
@@ -665,7 +665,7 @@ def test_an_output_whose_data_has_no_manifest_gets_neither_item_nor_error(tmp_pa
     assert "item" not in results["cng"] and "item_error" not in results["cng"] and s3.reads == []
 
 
-def test_the_latest_version_of_the_data_lego_decides(tmp_path):
+def test_the_latest_version_of_the_datatype_decides(tmp_path):
     other = "job-done/job-done-step-to-cng-1/cng/meta/stac.json"
     registry = registry_where_cng(tmp_path, STAC, {**STAC, "item_from": "meta/stac.json"})
     results, s3 = results_with({other: MANIFEST}, registry=registry)
@@ -691,9 +691,9 @@ def test_a_manifest_with_no_time_at_all_is_an_item_error():
 
 
 @pytest.mark.parametrize("content", ["- kind: data\n  id: nope\n", "a: [unclosed\n", None],
-                         ids=["not-legos", "not-yaml", "missing"])
+                         ids=["not-entries", "not-yaml", "missing"])
 def test_a_broken_registry_file_gives_links_without_items(tmp_path, content):
-    broken = tmp_path / "legos.yaml"
+    broken = tmp_path / "entries.yaml"
     if content is not None:
         broken.write_text(content)
     results, s3 = results_with({MANIFEST_KEY: MANIFEST}, registry=broken)
@@ -708,7 +708,7 @@ def recorded(run, **formats):
                      labels=run.labels, formats=formats)
 
 
-def test_an_item_follows_the_data_lego_version_the_run_recorded(tmp_path):
+def test_an_item_follows_the_datatype_version_the_run_recorded(tmp_path):
     registry = registry_where_cng(tmp_path, STAC, {**STAC, "item_from": "meta/stac.json"})   # 1.0.0, 2.0.0
     results, s3 = results_with({MANIFEST_KEY: MANIFEST}, run=recorded(SIMULATED, cng="hydrowf/ngen-cng@1.0.0"),
                                registry=registry)

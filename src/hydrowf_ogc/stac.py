@@ -1,6 +1,6 @@
 """STAC Items for job outputs, from the manifest the producing tool writes.
 
-A tool whose output is a directory of cloud-native files (its data lego: `driver: stac`, `item_from`,
+A tool whose output is a directory of cloud-native files (its datatype: `driver: stac`, `item_from`,
 by default manifest.json) writes a manifest at the top of that directory. A job's results then carry one
 STAC 1.1 Item per such output (hydrowf_ogc.manager), built here from the manifest alone: nothing here
 knows a tool, a model or a domain, so any tool that writes the manifest gets Items.
@@ -119,11 +119,11 @@ NO_PERIOD = ("public data says when it is, so the catalog can find it: give exte
              "data whose manifest has a period")
 
 
-def needs_period(lego: dict) -> bool:
-    """Whether a data lego about to be published is public and doesn't say when it is (hydrowf-registry's
+def needs_period(entry: dict) -> bool:
+    """Whether a data source about to be published is public and doesn't say when it is (hydrowf-registry's
     catalog_problem refuses it then)."""
-    extent = lego.get("extent")
-    return lego.get("visibility") == "public" and not (isinstance(extent, dict) and extent.get("start_datetime"))
+    extent = entry.get("extent")
+    return entry.get("visibility") == "public" and not (isinstance(extent, dict) and extent.get("start_datetime"))
 
 
 class NotAManifest(ValueError):
@@ -162,12 +162,12 @@ def read_manifest(client, bucket: str, key: str) -> Manifest | None:
         raise NotAManifest(f"{name} is not a manifest: {where}: {first['msg']}") from err
 
 
-def with_period(lego: dict, manifest: Manifest | None) -> dict:
-    """`lego` with the manifest's period (and bbox, unless the lego gives one) as its extent. ValueError
+def with_period(entry: dict, manifest: Manifest | None) -> dict:
+    """`entry` with the manifest's period (and bbox, unless the entry gives one) as its extent. ValueError
     (NO_PERIOD) when there is no manifest, or it has no period (or one past what UTC can say)."""
     if manifest is None or manifest.start_datetime is None:
         raise ValueError(NO_PERIOD)
-    extent = dict(lego.get("extent") or {})
+    extent = dict(entry.get("extent") or {})
     try:
         start, end = utc_text(manifest.start_datetime), utc_text(manifest.end_datetime)
     except OverflowError as err:                   # e.g. 0001-01-01T00:00:00+01:00
@@ -175,7 +175,7 @@ def with_period(lego: dict, manifest: Manifest | None) -> dict:
     extent.update(start_datetime=start, end_datetime=end)
     if manifest.bbox is not None and extent.get("bbox") is None:
         extent["bbox"] = list(manifest.bbox)
-    return {**lego, "extent": extent}
+    return {**entry, "extent": extent}
 
 
 def asset(output: Output, s3_url: str, presigner: Presigner) -> dict[str, Any]:
@@ -195,7 +195,7 @@ def asset(output: Output, s3_url: str, presigner: Presigner) -> dict[str, Any]:
 def item(*, job_id: str, output: str, s3_url: str, data: str, manifest: Manifest, manifest_path: str,
          finished_at: datetime | None, presigner: Presigner) -> dict[str, Any]:
     """The STAC Item of one job output: the directory s3_url (ending in "/"), described by `manifest`
-    (read from s3_url + manifest_path). `data` is the output's data lego, id@version."""
+    (read from s3_url + manifest_path). `data` is the output's datatype, id@version."""
     properties: dict[str, Any] = {}
     if manifest.start_datetime and manifest.end_datetime:
         properties.update(datetime=None, start_datetime=utc_text(manifest.start_datetime),

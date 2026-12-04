@@ -13,13 +13,13 @@ pygeoapi builds every link as server.url + "/processes":
     GET    /jobs  /jobs/{id}  /jobs/{id}/results                     a bearer token: their jobs only
     GET    /jobs/{id}/credentials                                    read keys for their job's outputs (no-store)
     GET    /jobs/{id}/steps                                          each step's status in their job
-    POST   /jobs/{id}/outputs/{step}/{output}/publish                a kept output as a data lego of theirs
+    POST   /jobs/{id}/outputs/{step}/{output}/publish                a kept output as a data source of theirs
     POST   /jobs/{id}/resume                                         their job paused at the storage quota
     GET    /datatypes  /data[?type=&owner=me]  /data/{ns}/{name}/{v}  open: public data; their own with a token
     GET    /data/{ns}/{name}/{v}/files/{path}                        a 302 to a presigned GET of that file
     GET    /data/{ns}/{name}/{v}/credentials                         read keys for its location (no-store)
     POST   /data/uploads                                             write keys for a new upload (no-store)
-    POST   /data/uploads/{id}/publish                                their upload as a data lego of theirs
+    POST   /data/uploads/{id}/publish                                their upload as a data source of theirs
     DELETE /jobs/{id}
 
 API and its manager are built once, at startup (a bad manager config stops the service there). With a
@@ -248,9 +248,9 @@ def job_steps(api: API, api_request: APIRequest, job_id: str) -> Result:
 
 
 def job_publish(api: API, api_request: APIRequest, job_id: str, step: str, output: str) -> Result:
-    """POST /jobs/{id}/outputs/{step}/{output}/publish: the caller's kept step output as a data lego of theirs
+    """POST /jobs/{id}/outputs/{step}/{output}/publish: the caller's kept step output as a data source of theirs
     in hydrowf-registry (ArgoManager.publish_output). Not pygeoapi's. The body names it: {id, version, title,
-    description?, visibility?, extent?}; 201 and the stored lego, or the refusal's status and why."""
+    description?, visibility?, extent?}; 201 and the stored entry, or the refusal's status and why."""
     headers = {"Content-Type": "application/json"}
     try:
         request = json.loads(api_request._data or b"{}")
@@ -292,9 +292,9 @@ def upload_start(api: API, api_request: APIRequest) -> Result:
 
 
 def upload_publish(api: API, api_request: APIRequest, upload_id: str) -> Result:
-    """POST /data/uploads/{id}/publish: the caller's upload as a data lego of theirs (Uploads.publish). The body
+    """POST /data/uploads/{id}/publish: the caller's upload as a data source of theirs (Uploads.publish). The body
     names it: {id, version, title, type, description?, visibility?, extent?, file?, for?}; 201 and the
-    stored lego, or the refusal's status and why."""
+    stored entry, or the refusal's status and why."""
     headers = {"Content-Type": "application/json"}
     try:
         request = json.loads(api_request._data or b"{}")
@@ -342,7 +342,7 @@ def data_types(api: API, api_request: APIRequest) -> Result:
 
 
 def data_list(api: API, api_request: APIRequest) -> Result:
-    """GET /data[?type=<datatype id>&owner=me]: the data legos the caller may use."""
+    """GET /data[?type=<datatype id>&owner=me]: the data sources the caller may use."""
     params = api_request.params
     if params.get("owner") not in (None, "me"):
         return dict(JSON), HTTPStatus.BAD_REQUEST, {"error": "owner is me, or left out"}
@@ -351,7 +351,7 @@ def data_list(api: API, api_request: APIRequest) -> Result:
 
 
 def data_get(api: API, api_request: APIRequest, ns: str, name: str, version: str) -> Result:
-    """GET /data/{ns}/{name}/{version}: one data lego, its links and files."""
+    """GET /data/{ns}/{name}/{version}: one data source, its links and files."""
     return data_answer(lambda: api.manager.get_data(f"{ns}/{name}", version, api.base_url))
 
 
@@ -393,7 +393,7 @@ def deleted(delete: Callable[[], dict]) -> Result:
 
 
 def data_delete(api: API, api_request: APIRequest, ns: str, name: str, version: str) -> Result:
-    """DELETE /data/{ns}/{name}/{version}: withdraw the caller's data lego and delete its bytes (deletes.py)."""
+    """DELETE /data/{ns}/{name}/{version}: withdraw the caller's data source and delete its bytes (deletes.py)."""
     return deleted(lambda: api.manager.delete_data(f"{ns}/{name}", version))
 
 
@@ -585,7 +585,7 @@ def create_app(config: dict, openapi: dict, bearer: BearerAuth | None) -> Starle
         route("/jobs/{job_id}/outputs/{step}/{output}", {"DELETE": job_output_delete}),
         route("/jobs/{job_id}/outputs/{step}/{output}/publish", {"POST": job_publish}),
         route("/jobs/{job_id}/resume", {"POST": job_resume}),
-        # Data legos: public ones open to anyone, a caller's own with their token (data.py)
+        # Data sources: public ones open to anyone, a caller's own with their token (data.py)
         route("/datatypes", {"GET": data_types}, open_reads=True),
         route("/data", {"GET": data_list}, open_reads=True),
         route("/data/usage", {"GET": data_usage}),                             # the caller's own: a token

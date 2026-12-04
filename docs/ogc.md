@@ -48,7 +48,7 @@ The image bakes in [pygeoapi-config.yml](../pygeoapi-config.yml), which is the *
 Job results are `s3://` links unless the manager config has a `downloads` section
 ([downloads.py](../src/hydrowf_ogc/downloads.py)); with it, `href`s are presigned HTTPS GETs that
 expire, and `s3` keeps the address another pipeline takes as an input. How an output looks depends on
-how its data lego stores it (`archive`, hydrowf-core):
+how its datatype stores it (`archive`, hydrowf-core):
 
 | Stored as | `s3` | In the results |
 |---|---|---|
@@ -56,7 +56,7 @@ how its data lego stores it (`archive`, hydrowf-core):
 | a file (the default, `archive: none`) | `…/<output>/<file name>` | one `href`, typed by the file name |
 | a directory of files (the default) | `…/<output>/` | `files`: each file's `path`, `size` and `href`, at most 1000 (`truncated` says if there were more); `error` if they can't be listed |
 
-A directory output whose data lego is `driver: stac` (with `item_from`, by default `manifest.json`)
+A directory output whose datatype is `driver: stac` (with `item_from`, by default `manifest.json`)
 also gets an `item`: a STAC 1.1 Item built from the manifest the tool wrote at the top of the directory
 ([stac.py](../src/hydrowf_ogc/stac.py) has the manifest's contract). Each output the manifest lists is
 an asset keyed by its path: `href` downloads a single file (presigned), a Zarr store is its `s3://`
@@ -65,7 +65,7 @@ manifest's `format`, and its `hydrowf:schema` from `schema` (e.g. `teehr.seconda
 The manifest's `bbox` (WGS84) is the Item's geometry and its `start_datetime`/`end_datetime` its
 period; without them the geometry is null and `datetime` is the job's finish time. A manifest that is
 missing, over 1 MiB or breaks the contract (a path outside the directory, a bad bbox) gives an
-`item_error` instead; the links answer either way. A data lego whose tool writes no manifest sets
+`item_error` instead; the links answer either way. A datatype whose tool writes no manifest sets
 `item_from: null`. The Item is built on every request from the manifest (outputs don't change once
 written); /ogc writes nothing to S3.
 
@@ -83,10 +83,10 @@ runs with.
 With `connection.registry: {url, ttl}` in the manager config (or `HYDROWF_REGISTRY_URL`), the processes
 are hydrowf-registry's public pipelines ([registry.py](../src/hydrowf_ogc/registry.py)): each
 version as `<ns>:<name>@<version>` (e.g. `hydrowf:ngiab-simulation@0.2.0`) and `<ns>:<name>` as its latest
-version. A lego id is `<namespace>/<name>` (hydrowf-core design `namespaces.md`); a process id is one URL
-path segment, so it writes the `/` as `:` (core's `ogc_id`, and `lego_id_of` back). A job's `process_id`
+version. An entry id is `<namespace>/<name>` (hydrowf-core design `namespaces.md`); a process id is one URL
+path segment, so it writes the `/` as `:` (core's `ogc_id`, and `entry_id_of` back). A job's `process_id`
 is written the same way; a job from before namespaces keeps its pipeline's bare name. The service
-reads `GET /legos` once per `ttl` seconds (default 60). A lego that doesn't validate with this
+reads `GET /entries` once per `ttl` seconds (default 60). An entry that doesn't validate with this
 hydrowf-core, or a pipeline whose tools aren't public, is left out and logged. If the registry can't be
 reached, the last list is served; before any, the list is empty, and the registry is tried again at
 most every 5 seconds. Once there is a list, a refresh never holds requests up: one request reads the
@@ -99,11 +99,11 @@ the registry becomes runnable here within `ttl`, with no rebuild or restart. Wit
 processes are the config's resources, as before.
 
 **A caller's own pipelines.** With a bearer token, even on the open catalogue routes, the registry is also
-read with the caller's token, as it answers them: public legos and their own. The caller then lists,
+read with the caller's token, as it answers them: public entries and their own. The caller then lists,
 describes and runs their private pipelines too; nobody else does.
-- **Ownership is checked here too.** A lego that isn't public is kept only when its `owner` is the
+- **Ownership is checked here too.** An entry that isn't public is kept only when its `owner` is the
   token's `sub`, whatever the registry answers.
-- **Caching.** Only the caller's own legos are kept, for `ttl` seconds, for at most 256 callers. They're
+- **Caching.** Only the caller's own entries are kept, for `ttl` seconds, for at most 256 callers. They're
   combined with the current public list on every request, so a public refresh reaches signed-in callers
   at once.
 - **Latest version.** For an id with public and private versions, `<id>` is the latest of either.
@@ -151,7 +151,7 @@ is a 401 too (PyJWT can't tell it from an unknown key id), logged as a warning.
 pipeline's step order. OGC API - Processes reports a job as a whole; this route is hydrowf's own. The
 statuses are the same words whatever runs the steps (Argo here, an HPC adapter later): `pending`,
 `running`, `successful`, `failed`, `skipped`, `cached`. A step whose outputs were reused (next section but
-one) is `cached`, and the answer's `"cached": {"<step>/<output>": "<id>@<version>"}` names the data lego
+one) is `cached`, and the answer's `"cached": {"<step>/<output>": "<id>@<version>"}` names the data source
 reused for each output; a step only reused steps read from is `skipped`. A job that kept outputs (`keep` at
 execute) lists them as `"kept": ["<step>/<output>", ...]`: what it may publish once it has succeeded. Any other step the runner never
 started is `pending` while the job runs and `skipped` once it has finished (a step before it failed). The
@@ -192,8 +192,8 @@ downloads endpoint; `region` is the config's (sessions can't look up a bucket's 
 
 ## Steps that read in place (the step-key vendor)
 
-With `credentials.steps` in the manager config, a pipeline's dataset ports read the bucket in place:
-a managed data lego, or a dataset input given as one of the caller's own job outputs (checked like file
+With `credentials.steps` in the manager config, a pipeline's dataset parameters read the bucket in place:
+a managed data source, or a dataset input given as one of the caller's own job outputs (checked like file
 inputs: ownership and recorded type). render gives such a step an init container that trades the pod's
 projected service-account token for read keys, and the tool reads with them (hydrowf-core
 `docs/design/formats-and-data-inputs.md`, Part D.4):
@@ -249,17 +249,17 @@ manager config (`[hydrofabric/]` here). A key in another bucket, or with charact
 output (`users/<sub>/runs/<job>/<step>/<output>`, below; `<job>/<pod>/<output>` for jobs from before
 that layout; a `.tgz`, a file or a directory ending in `/`) or something below a
 shared prefix: never a whole job, a whole step or a whole shared prefix, which would stage all of it
-into one pod. An output also has a type: its run records the data lego each pipeline output was written
-as (the `hydrowf/formats` annotation, hydrowf-core), and an output recorded as another data lego than the
+into one pod. An output also has a type: its run records the datatype each pipeline output was written
+as (the `hydrowf/formats` annotation, hydrowf-core), and an output recorded as another datatype than the
 input takes is `400` (e.g. an `ngen-cng` folder where an `ngen-run` is wanted). A file inside an output,
 a shared key and an output of a run from before formats have no recorded type and are not checked.
 
-A key may also be data: the location of a data lego the caller may use (public, or their own; Data legos
+A key may also be data: the location of a data source the caller may use (public, or their own; Data sources
 below), read from the registry snapshot only when the rules above refuse the key. A location ending in `/`
 takes itself and any key under it. Any other location takes its exact key; a key under it (or it with a `/`,
 which Argo and read keys take as a prefix) only when the bucket says the location is a folder (a kept
 directory output; `downloads` on), never for one object: an upload of `f` and `f/x` published as `f` is `f`
-alone. The lego's datatype must be one the input takes (`400` otherwise). Without a registry there is no
+alone. The entry's datatype must be one the input takes (`400` otherwise). Without a registry there is no
 data; before the registry was first read, or when the bucket can't be asked, the job is refused.
 
 ## Where a job's outputs go, and keeping them
@@ -283,25 +283,25 @@ or directory output is `400`, and nothing runs. A kept output is never collected
 not even when the job is dismissed or expires; an intermediate output nobody kept goes as soon as the job
 completes; a pipeline output goes with the job, as before. The run records every step output's datatype
 (`hydrowf/step-formats`), so a kept intermediate output is an input of the type it was written as.
-Publishing a kept output as a data lego is the next section; deleting one comes later (design `user-data.md` 6.4).
+Publishing a kept output as a data source is the next section; deleting one comes later (design `user-data.md` 6.4).
 
 ## Reusing earlier outputs (memoization)
 
 A tool marked `memoizable` gives the same bytes for the same inputs (hydrowf-core design `user-data.md` 8), so
 a run may reuse an earlier output instead of running the step again. Every run records each memoizable step's
 memo key (`hydrowf/step-keys`): the tool, its inputs and the datatypes it writes. An `s3://` input counts by
-the `produced_by` of the live data lego that holds it, read from the registry at execute. One no data lego with
+the `produced_by` of the live data source that holds it, read from the registry at execute. One no data source with
 a key holds (an upload, a shared input), or any while the registry can't be read, leaves the step keyless, and
 every step that reads its outputs: they always run.
 
-With a registry, a step is reused when a data lego the caller may use, read from the registry at execute
+With a registry, a step is reused when a data source the caller may use, read from the registry at execute
 (withdrawn ones are never used), was published from an output written under the step's key: the same
 `produced_by.key` and output, of the datatype the step writes there, kept under its owner's
 `users/<sub>/runs/<that job>/`. The caller's own come first, then public ones, then by id and newest version.
 Only kept and published outputs are reused, so a hit never depends on another job's lifetime. A step is reused
 only when every output the run needs from it (a pipeline output, a kept one, another step's input) has one; the
-steps after it read the reused legos where they are, someone else's `users/<sub>/runs/` too (staged with the
-cluster's credentials, or read in place with the step's read keys, as any data lego). A step that only reused
+steps after it read the reused entries where they are, someone else's `users/<sub>/runs/` too (staged with the
+cluster's credentials, or read in place with the step's read keys, as any data source). A step that only reused
 steps read from isn't run either, unless one of its outputs is a pipeline output or kept; a run with every step
 reused runs no pod: it is done at once.
 
@@ -312,12 +312,12 @@ reused runs no pod: it is done at once.
 ```
 
 A `memo` that isn't `true` or `false` is `400`, and nothing runs. A registry that can't be read at execute
-runs every step (logged), unless a step names a data lego: that is still `503`.
+runs every step (logged), unless a step names a data source: that is still `503`.
 
-A reused pipeline output's result is `{"data": "<id>@<version>", ...}` with the lego's own links (and STAC
-`item`, typed by the lego's datatype). Results look the lego up in the caller's registry snapshot (up to `ttl`
+A reused pipeline output's result is `{"data": "<id>@<version>", ...}` with the entry's own links (and STAC
+`item`, typed by the entry's datatype). Results look the entry up in the caller's registry snapshot (up to `ttl`
 old), and in the registry itself when the snapshot doesn't hold it yet: a run reuses data published a moment ago,
-since execute reads the registry now. A lego withdrawn since says so in `error` once the snapshot has caught up.
+since execute reads the registry now. An entry withdrawn since says so in `error` once the snapshot has caught up.
 `GET /ogc/jobs/{id}/credentials` covers only the
 outputs the job wrote; read keys for a reused one come with its data
 (`GET /ogc/data/{ns}/{name}/{version}/credentials`, named in the job's steps under `cached`).
@@ -328,7 +328,7 @@ workflow's `hydrowf/step-keys` annotation: like `hydrowf/reads`, which the step-
 it is trusted as written, so whoever may edit workflows in the cluster (this service, and cluster admins) is
 inside the trust boundary. A forged key would let published bytes stand in for that step in other users' runs.
 
-No tool in `registry/legos.yaml` is memoizable yet. A lego version never changes, so marking one is a new
+No tool in `registry/entries.yaml` is memoizable yet. An entry version never changes, so marking one is a new
 version (and a new version of each pipeline using it), and its image must be pinned by digest (nothing checks
 it yet): the key names the tool by id@version, trusting its image not to change. `ngiab-to-cng` can't be one
 (it writes the run's id, `{run}`, into its output), so nothing downstream of its `cng` output has a key either.
@@ -336,7 +336,7 @@ it yet): the key names the tool by id@version, trusting its image not to change.
 ## Publishing a kept output
 
 `POST /ogc/jobs/{id}/outputs/{step}/{output}/publish` (a bearer token; the caller's own job) makes a kept
-output a data lego of the caller's in hydrowf-registry
+output a data source of the caller's in hydrowf-registry
 ([publish.py](../src/hydrowf_ogc/publish.py), `ArgoManager.publish_output`):
 
 ```json
@@ -345,7 +345,7 @@ output a data lego of the caller's in hydrowf-registry
 
 Public data says when it is (hydrowf-registry refuses it otherwise: the STAC catalog finds it by time). Without
 `extent.start_datetime`/`end_datetime` in the body, the output's manifest (its datatype's `item_from`, read with
-`downloads`) gives the period, and its `bbox` unless the body gives one: they become the lego's `extent`. No
+`downloads`) gives the period, and its `bbox` unless the body gives one: they become the entry's `extent`. No
 period either way is `422`; a bucket that can't be read, `503`.
 
 The body names it (`id`, `version`, `title`, `description`, `visibility`, `extent`; anything else is `400`).
@@ -354,8 +354,8 @@ Everything else comes from the run, never from the client: its `type` is what th
 are copied: nothing writes a finished step's keys again. The registry gets it with the caller's token (whose it
 is: the namespace and the `users/<sub>/` location rules) and this service's own (a Keycloak client-credentials
 token of its service account, realm role `produced-by-writer`, in `X-Hydrowf-Service-Token`): only this
-service may set `produced_by`. `201` and the stored lego; an output the job didn't keep, a step that didn't
-write it, or someone else's job is `404`; a lego hydrowf-core refuses is `422`. Of the registry's refusals,
+service may set `produced_by`. `201` and the stored entry; an output the job didn't keep, a step that didn't
+write it, or someone else's job is `404`; an entry hydrowf-core refuses is `422`. Of the registry's refusals,
 `403`, `409` and `422` pass through as it said them (its JSON problem; logged too, since a `403` can also
 mean this service's client lacks `produced-by-writer` or isn't the registry's `HYDROWF_OGC_CLIENT_ID`). A
 registry `401` (this service's token) drops the token and is retried once with a new one. An unreachable or
@@ -372,18 +372,18 @@ with the client's secret in `HYDROWF_OGC_CLIENT_SECRET`. In Keycloak: a confiden
 with service accounts on, the realm role `produced-by-writer` in its service-account roles, and the
 `hydrowf-api` audience; hydrowf-registry runs with `HYDROWF_OGC_CLIENT_ID=hydrowf-ogc`.
 
-## Data legos
+## Data sources
 
 What the registry holds as data, for reading ([data.py](../src/hydrowf_ogc/data.py), hydrowf-core design
-`user-data.md` 6.5, 7.1). It all comes from the registry snapshot /ogc already reads for the caller: public legos
+`user-data.md` 6.5, 7.1). It all comes from the registry snapshot /ogc already reads for the caller: public entries
 for anyone, and with a token the caller's own. Someone else's private data, and a withdrawn version, are never in
 it: `404`, as missing data is.
 
 | Route | Answer |
 |---|---|
 | `GET /ogc/datatypes` | the datatypes the caller may use |
-| `GET /ogc/data[?type=<datatype id>&owner=me]` | data legos the caller may use, by id and version: id, version, title, type, owner, visibility, whether it is kept here (`hosted`), a link to it and, for public data, to its STAC Item (`rel: item`) (`owner=me` needs a token: `401`; any other `owner` is `400`) |
-| `GET /ogc/data/{ns}/{name}/{version}` | the lego as published, and for one kept here (with `downloads` on) its `files`: path, size and a link each (at most 1000, then `truncated`; `null` when the bucket can't be read) |
+| `GET /ogc/data[?type=<datatype id>&owner=me]` | data sources the caller may use, by id and version: id, version, title, type, owner, visibility, whether it is kept here (`hosted`), a link to it and, for public data, to its STAC Item (`rel: item`) (`owner=me` needs a token: `401`; any other `owner` is `400`) |
+| `GET /ogc/data/{ns}/{name}/{version}` | the entry as published, and for one kept here (with `downloads` on) its `files`: path, size and a link each (at most 1000, then `truncated`; `null` when the bucket can't be read) |
 | `GET /ogc/data/{ns}/{name}/{version}/files/{path}` | a `302` to a presigned GET of that file, `no-store`: the address is stable (catalog links don't expire), the signed one isn't |
 | `GET /ogc/data/{ns}/{name}/{version}/credentials` | read keys for its location (as for a job's outputs), `no-store`; a token needed, even for public data, and `downloads` on (to tell an object from a folder) |
 
@@ -391,7 +391,7 @@ A `location` ending in `/` is a folder. Any other is the object of that exact ke
 published with `file`: an upload holding both `f` and `f/x` published as `f` is `f` alone), else the folder under
 it (a kept directory output); the bucket is asked once per id@version. A tool's own file names are listed as
 they are and linked escaped; a path with an empty, `.` or `..` part is `404`. External data (`url`) and Iceberg
-tables have no files or keys here (`404`). Without a registry (`registry` unset), there are no data legos
+tables have no files or keys here (`404`). Without a registry (`registry` unset), there are no data sources
 (`404`); an unreachable registry, or bucket for files and keys, is `503`.
 
 ## The STAC catalog
@@ -408,8 +408,8 @@ only send a token it already holds. An answer read with a token is `Cache-Contro
 |---|---|
 | Catalog `/ogc/stac` | the platform: its conformance, a `child` per Collection, search links |
 | Collection `<ns>:<name>` | a datatype with Items; its extent is theirs (union of bboxes, earliest start to latest end) |
-| Item `<ns>:<name>@<version>` | a data lego with a time: its manifest's period, else its `extent`'s |
-| Assets | a hosted lego's manifest outputs (else its first 100 files, `hydrowf:files_truncated` past them; a one-object lego that file), linked through `/ogc/data/{id}/{version}/files/{path}`, a Zarr store by its `s3://` address, the manifest as `metadata`; external data its URL as given, never fetched (`hydrowf:storage: s3` for an `s3://` one) |
+| Item `<ns>:<name>@<version>` | a data source with a time: its manifest's period, else its `extent`'s |
+| Assets | a hosted entry's manifest outputs (else its first 100 files, `hydrowf:files_truncated` past them; a one-object entry that file), linked through `/ogc/data/{id}/{version}/files/{path}`, a Zarr store by its `s3://` address, the manifest as `metadata`; external data its URL as given, never fetched (`hydrowf:storage: s3` for an `s3://` one) |
 
 Item properties: `title`, `description`, `start_datetime`/`end_datetime` (and `datetime` when they are one
 instant), `hydrowf:owner`, `hydrowf:type` (the datatype id@version), `hydrowf:hosted`, `hydrowf:produced_by` for a
@@ -422,19 +422,19 @@ GeoJSON geometry, matched by the box around it: approximate for shapes that aren
 `start/end`, `../end` or `start/..`; RFC 3339 with a zone), `collections`, `ids`, `limit` (10 by default; above
 1000 it is 1000), `token` (from a `next` link: a GET's repeats the query, a POST's carries the body to send again).
 Each page has a `self` link. Anything else is `400`; `/collections/{id}/items` takes the same but `collections`
-and `ids`. It runs in memory over the caller's Items. A lego whose Item can't be built (a time UTC can't say) is
+and `ids`. It runs in memory over the caller's Items. An entry whose Item can't be built (a time UTC can't say) is
 logged and left out, never the catalog.
 
-What a hosted lego holds is asked of the bucket once per version and kept (4096 versions, least recently used
+What a hosted entry holds is asked of the bucket once per version and kept (4096 versions, least recently used
 dropped): from its manifest (the datatype's `item_from`) its period, place and outputs, else its files; never the
 whole manifest. A bucket that can't be read (unreachable, or a 5xx) serves Items from their `extent`, without
-assets, and the bucket is left alone for 30 seconds; a refusal of one lego's keys (a 4xx), or a location not
-there yet, leaves only that lego alone for 30 seconds. Without `downloads`, hosted Items have no assets. The landing page's `service-doc` is
+assets, and the bucket is left alone for 30 seconds; a refusal of one entry's keys (a 4xx), or a location not
+there yet, leaves only that entry alone for 30 seconds. Without `downloads`, hosted Items have no assets. The landing page's `service-doc` is
 this section.
 
 ## Uploads
 
-A user puts their own data in their space and publishes it as a data lego of theirs
+A user puts their own data in their space and publishes it as a data source of theirs
 ([uploads.py](../src/hydrowf_ogc/uploads.py), hydrowf-core design `user-data.md` 5):
 
 1. `POST /ogc/data/uploads` (a bearer token): `201` with an `upload_id`, the `bucket`, the `prefix`
@@ -447,7 +447,7 @@ A user puts their own data in their space and publishes it as a data lego of the
    An upload not published is deleted by the bucket at least a day after it was written (hydrowf-deploy's
    expiry rule on `uploads/`, which also aborts multipart uploads left incomplete; S3 counts from the next
    midnight UTC): publish within a day.
-3. `POST /ogc/data/uploads/{upload id}/publish` names the lego:
+3. `POST /ogc/data/uploads/{upload id}/publish` names the entry:
 
    ```json
    {"id": "alice/my-region", "version": "1.0.0", "title": "My region", "file": "region.gpkg",
@@ -456,12 +456,12 @@ A user puts their own data in their space and publishes it as a data lego of the
 
    (`id`, `version`, `title`, `type`, and optionally `description`, `visibility`, `extent`, `file`, `for`;
    anything else is `400`). The service sets the `location`, `users/<sub>/data/<ns>/<name>/<version>/<copy id>/`
-   plus `file` when given (one uploaded object; without it the lego is the whole folder), checks the lego with
+   plus `file` when given (one uploaded object; without it the entry is the whole folder), checks the entry with
    hydrowf-core (`422` before anything is copied), copies the upload there server-side, publishes it to
-   hydrowf-registry with the caller's token, and deletes the upload: `201` and the stored lego.
+   hydrowf-registry with the caller's token, and deletes the upload: `201` and the stored entry.
 
    Public data says when it is: without `extent.start_datetime`/`end_datetime`, the published copy's manifest
-   (its datatype's `item_from`, when the lego is the whole upload, not one `file`) gives the period, and its
+   (its datatype's `item_from`, when the entry is the whole upload, not one `file`) gives the period, and its
    `bbox` unless the request gives one. No period either way is `422`, and the copy is removed before the
    registry is asked. A manifest has the shape tools write ([stac.py](../src/hydrowf_ogc/stac.py)), at least:
 
@@ -472,13 +472,13 @@ A user puts their own data in their space and publishes it as a data lego of the
 
 The copy is what makes publishing final: upload keys can't be revoked and still write for up to 15 minutes, and no key
 covers `data/` or `platform/`. An upload id that isn't the caller's (their prefix is empty) or an empty upload is
-`404`, and so, usually, is one already published: not when its removal failed (logged; the lego stands), when the
-client wrote to it again with keys still valid, or for two publishes at once, each of which then makes its own lego.
+`404`, and so, usually, is one already published: not when its removal failed (logged; the entry stands), when the
+client wrote to it again with keys still valid, or for two publishes at once, each of which then makes its own entry.
 A copy that fails is removed and the answer is `503`. A registry refusal (`4xx`) removes the copy and keeps the
 upload, so the client can fix the request and publish again (the refusals map as for publishing a kept output).
 After a `502` or `503` from the registry, or an unexpected error, the copy is kept and logged: the registry may
-have stored the lego with its answer lost, and its location must still name bytes (the design removed the copy
-here; a lego naming nothing can't be repaired, since versions are immutable). Publishing copies one object at a
+have stored the entry with its answer lost, and its location must still name bytes (the design removed the copy
+here; an entry naming nothing can't be repaired, since versions are immutable). Publishing copies one object at a
 time within the request; Content-Type and metadata are kept (checked on kind, multipart copies too).
 
 **Platform data**: `"for": "platform"` publishes to `platform/<ns>/<name>/<version>/<copy id>/` instead, for callers
@@ -552,13 +552,13 @@ answer is `503` with nothing deleted ([deletes.py](../src/hydrowf_ogc/deletes.py
 may delete job outputs and nothing else there, hydrowf-deploy), so both routes need `registry`, `uploads` and
 `downloads`: `404` otherwise.
 
-- `DELETE /ogc/data/{ns}/{name}/{version}`: the lego as the registry stored it (a withdrawn one too), then the
+- `DELETE /ogc/data/{ns}/{name}/{version}`: the entry as the registry stored it (a withdrawn one too), then the
   registry withdraws it: it alone decides who may (the namespace's owners who may publish where its bytes are),
   and its `403`, `404`, `409` and `422` pass through as it said them. Then its bytes go:
   - uploaded or platform data: its version's whole folder (`users/<sub>/data/<ns>/<name>/<version>/`,
     `platform/<ns>/<name>/<version>/`): a version is immutable, so the folder is that version's alone, and a
-    copy kept after a lost registry answer goes with it; one uploaded beside a lego's `file` too;
-  - a kept output: the output (its key, and keys under it), unless another live lego of the caller's covers
+    copy kept after a lost registry answer goes with it; one uploaded beside an entry's `file` too;
+  - a kept output: the output (its key, and keys under it), unless another live entry of the caller's covers
     it: the bytes stay, and `kept_for` names it;
   - external data and Iceberg tables: nothing of ours;
   - a location under someone else's `users/<sub>/`, platform data for a caller not in `tool-authors`, or a
@@ -572,7 +572,7 @@ may delete job outputs and nothing else there, hydrowf-deploy), so both routes n
   `200 {id, version, deleted, kept_for}`, `deleted` counting keys. A bucket failure after the withdraw is `503`:
   some keys may be gone, and asking again withdraws again (no change) and finishes.
 - `DELETE /ogc/jobs/{id}/outputs/{step}/{output}`: the caller's kept output (`keep`) of their finished job (`409`
-  while it runs: a later step may read it), unless a live data lego of theirs covers it (`409` naming it: delete
+  while it runs: a later step may read it), unless a live data source of theirs covers it (`409` naming it: delete
   that instead). `200 {job, output, deleted}`. An output of a job from before `users/<sub>/runs/` is `404`: the
   writer can't delete it. Publishing it afterwards is `404`: publish checks the output is
   still in the bucket (with `downloads` on).
@@ -609,7 +609,7 @@ seen rather than leaving files behind unnoticed.
 Each step reserves its tool's `cpu` and `ram_mb` (requests), and its memory is capped there
 (limits): a step that outgrows `ram_mb` is OOMKilled and fails alone, instead of running the node
 out of memory under other users' steps. CPU is not capped, so a step may use idle cores; when cores
-are short, Kubernetes shares them by request. Raise a tool's `ram_mb` in `registry/legos.yaml` if
+are short, Kubernetes shares them by request. Raise a tool's `ram_mb` in `registry/entries.yaml` if
 its step is OOMKilled.
 
 Peaks measured on kind (calibration of gage-01031510, 2 years, 3 iterations; cgroup `memory.peak`,
@@ -679,7 +679,7 @@ Verified earlier through the Tethys portal, with the same manager code:
 | calibration with memory limits on every step | succeeded in 16 min; no step OOMKilled |
 | a workflow with `secondsAfterCompletion: 15` (probe) | deleted by Argo about 40 s after it finished, its objects with it |
 
-User data, end to end (2026-12-02): hydrowf-registry seeded afresh from `registry/legos.yaml`, the bucket's
+User data, end to end (2026-12-02): hydrowf-registry seeded afresh from `registry/entries.yaml`, the bucket's
 uploads expiry rule set (hydrowf-deploy `s3-writer.sh`), clients A (`tool-authors`) and B:
 
 | Request | Answer |
@@ -687,12 +687,12 @@ uploads expiry rule set (hydrowf-deploy `s3-writer.sh`), clients A (`tool-author
 | A executes `ngiab-simulation` 0.2.0 keeping `to-cng/cng` | succeeded in 2.5 min; the intermediate `preprocess/` is gone, `run/` and `to-cng/cng/` (143 objects) are there |
 | A publishes `to-cng/cng` public | 201; `hydrowf/ngen-cng@2.0.0` at the output's own key (`…/to-cng/cng/`), its period and bbox from the output's manifest |
 | A dismisses the job | 200; the workflow and the unkept `run/` are gone, the kept 143 objects stay |
-| B `GET /data`, `/data/{lego}` | A's public lego, with its files and links |
+| B `GET /data`, `/data/{entry}` | A's public entry, with its files and links |
 | anonymous `/stac/search` by `ids`, by `bbox` + `datetime`, by `collections` | A's Item (`<ns>:<name>@<version>`); not for a `bbox` elsewhere |
-| B executes `ngiab-rerun` with A's lego's location as `cng` | succeeded in 50 s |
+| B executes `ngiab-rerun` with A's entry's location as `cng` | succeeded in 50 s |
 | B starts an upload, writes, publishes it with `file` | keys for `uploads/<sub>/<id>/` only (another user's upload and `data/` refused); the object carries the `uploads-expire` expiry date; the copy under `users/<sub>/data/…`, nothing left under the upload; A gets 404 on it, it isn't in the anonymous catalog |
 | B leaves an upload unpublished | `/data/usage` counts it under `uploads` once its minute's cache is gone |
-| A deletes the lego | 200, 143 keys deleted; within the snapshot's `ttl` B still sees it and a run on it is accepted, then fails staging (Known gaps); after it, B's run is 403 and the catalog drops it |
+| A deletes the entry | 200, 143 keys deleted; within the snapshot's `ttl` B still sees it and a run on it is accepted, then fails staging (Known gaps); after it, B's run is 403 and the catalog drops it |
 | quota 1 KB: B (1.9 MB) / A (nothing) | 413 with the usage on upload keys and execute / 201 |
 
 ## Known gaps
@@ -713,7 +713,7 @@ uploads expiry rule set (hydrowf-deploy `s3-writer.sh`), clients A (`tool-author
   fails, its bytes gone; a pipeline naming it is refused at once) until the next registry snapshot (up to `ttl`), and for as long as the registry can't be reached,
   since the last snapshot is served then.
 - **A publish racing a delete.** An output published between a delete's registry check and its delete (either
-  route; or deleted between publish's bucket check and the registry storing it) loses its bytes: the lego then
+  route; or deleted between publish's bucket check and the registry storing it) loses its bytes: the entry then
   names nothing.
 - **Job results read their manifest with their own reader** (`item_for`), not `stac.read_manifest` as the publish
   paths do; moving it over is a follow-up.
@@ -726,13 +726,13 @@ uploads expiry rule set (hydrowf-deploy `s3-writer.sh`), clients A (`tool-author
   bucket again (each request walks every version in the same order, which no cache of fewer survives): a cliff,
   not a slope, and a STAC database (pgstac) is the way on. No `sortby`, `fields`
   or `filter` (CQL2) yet, and `intersects` matches by bounding box.
-- **A period UTC can't say** (e.g. year 1 at +01:00) is accepted by the registry; such a lego is left out of the
+- **A period UTC can't say** (e.g. year 1 at +01:00) is accepted by the registry; such an entry is left out of the
   catalog. Refusing it at publish is a hydrowf-registry follow-up.
 - **Publishing sends no memo key yet.** `produced_by` names the job step only; the key memoization will
   match on (the step's tool and inputs, `user-data.md` 8) comes with memoization.
 - **Groups and admins.** A caller sees only their own jobs; sharing with a Keycloak group, or an
   admin who sees everyone's, comes with the authorization work.
-- **Group-visible pipelines.** The registry shows a caller their own legos and public ones; a
+- **Group-visible pipelines.** The registry shows a caller their own entries and public ones; a
   pipeline shared with a Keycloak group isn't offered to the group's members yet.
 - **The step plan comes from the registry.** `/jobs/{id}/steps` lists unstarted steps from the
   pipeline the registry offers; taking it from the run itself (hydrowf-core's `plan(wf)`) needs a core change.
@@ -753,10 +753,10 @@ uploads expiry rule set (hydrowf-deploy `s3-writer.sh`), clients A (`tool-author
   outputs, and S3 answers a read of a *missing* key with 404 only to callers that may list the bucket; AWS
   may answer 403 instead, which s3fs and Zarr treat as an error, not as "missing". Zarr leaves empty chunks
   out. Test a sparse Zarr (and `consolidated=False`) on real S3 before EKS relies on this.
-- **Runs from before formats follow the data lego's latest version.** A run records the data lego
+- **Runs from before formats follow the datatype's latest version.** A run records the datatype
   version of each output (`hydrowf/formats`), and its Item follows that version. Older runs, and runs
-  whose recorded version is no longer offered, use the latest STAC version of the data lego instead.
-- **Inputs are job outputs, shared data or data legos** (`{data: …}`, published uploads among them); a deleted
+  whose recorded version is no longer offered, use the latest STAC version of the datatype instead.
+- **Inputs are job outputs, shared data or data sources** (`{data: …}`, published uploads among them); a deleted
   or expired job's outputs can no longer be passed as inputs.
 - **An input can expire before it is read.** Argo fetches a step's inputs when its pod starts, which
   can be much later than the submit. If the job that made an input reaches `retention.days` in

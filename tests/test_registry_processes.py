@@ -1,7 +1,7 @@
 """Processes from hydrowf-registry (RemoteRegistry, ArgoManager in registry mode), with a fake registry.
 
-The fake serves what the registry's GET /legos returns: the public legos' JSON. Here, the shipped
-registry/legos.yaml, published public.
+The fake serves what the registry's GET /entries returns: the public entries' JSON. Here, the shipped
+registry/entries.yaml, published public.
 """
 import copy
 import json
@@ -19,17 +19,17 @@ from test_manager import CNG, INPUTS, MANIFEST, MANIFEST_KEY, ME, SIMULATED, Fak
 from test_app import AUDIENCE, ISSUER, URL, StubKeys, token
 
 from hydrowf_core.auth import BearerAuth
-from hydrowf_core.models import LEGOS
+from hydrowf_core.models import ENTRIES
 from hydrowf_ogc import app as service, caller
 from hydrowf_ogc.manager import ArgoManager, registry_from
 from hydrowf_ogc import registry as registry_module
-from hydrowf_ogc.registry import RegistryError, RemoteRegistry, fetch_legos
+from hydrowf_ogc.registry import RegistryError, RemoteRegistry, fetch_entries
 
 REPO = Path(__file__).parents[1]
 CONFIG = REPO / "pygeoapi-config.yml"
-SHIPPED = [{**lego.model_dump(mode="json"), "visibility": "public"}
-           for lego in LEGOS.validate_python(yaml.safe_load((REPO / "registry" / "legos.yaml").read_text()))]
-SIM_ID = "hydrowf/ngiab-simulation"      # the lego
+SHIPPED = [{**entry.model_dump(mode="json"), "visibility": "public"}
+           for entry in ENTRIES.validate_python(yaml.safe_load((REPO / "registry" / "entries.yaml").read_text()))]
+SIM_ID = "hydrowf/ngiab-simulation"      # the entry
 SIM = "hydrowf:ngiab-simulation"         # its process id (one URL path segment)
 NEW = "9.0.0"                          # a version the shipped registry doesn't have: what a test publishes
 
@@ -45,7 +45,7 @@ def body(id, version=None):
 
 
 class FakeRegistry:
-    """GET /legos as the registry answers an anonymous caller; `down` makes it unreachable."""
+    """GET /entries as the registry answers an anonymous caller; `down` makes it unreachable."""
 
     def __init__(self, bodies=None):
         self.bodies = list(SHIPPED if bodies is None else bodies)
@@ -110,7 +110,7 @@ def test_never_read_and_unreachable_is_an_error():
         remote(fake).processes()
 
 
-def test_a_lego_that_does_not_validate_here_is_left_out_alone():
+def test_a_entry_that_does_not_validate_here_is_left_out_alone():
     broken = {**body(SIM_ID, NEW), "unknown_field": 1}           # e.g. written by a newer hydrowf-core
     processes = remote(FakeRegistry(SHIPPED + [broken])).processes()
     assert f"{SIM}@{NEW}" not in processes and f"{SIM}@{latest(SIM_ID)}" in processes
@@ -157,7 +157,7 @@ def runtime():
 def client(fake, runtime, monkeypatch):
     monkeypatch.setenv("PYGEOAPI_CONFIG", str(CONFIG))
     monkeypatch.setenv("PYGEOAPI_SERVER_URL", URL)
-    monkeypatch.setenv("HYDROWF_REGISTRY", str(REPO / "registry" / "legos.yaml"))
+    monkeypatch.setenv("HYDROWF_REGISTRY", str(REPO / "registry" / "entries.yaml"))
     monkeypatch.delenv("HYDROWF_REGISTRY_URL", raising=False)
     config = get_config()
     manager = config["server"]["manager"]
@@ -202,14 +202,14 @@ def test_an_unreachable_registry_lists_nothing_instead_of_failing(client, fake):
 # ---- what the review asked for
 
 
-def test_only_public_legos_are_used_whatever_the_registry_answers():
+def test_only_public_entries_are_used_whatever_the_registry_answers():
     private_tool = {**body("hydrowf/ngiab-run", "9.0.0"), "visibility": "owner"}
     uses_it = body(SIM_ID, "0.4.0")
     uses_it["steps"] = [{**st, "tool": {"id": "hydrowf/ngiab-run", "version": "9.0.0"}}
                         if st["tool"]["id"] == "hydrowf/ngiab-run" else st for st in uses_it["steps"]]
     private_pipeline = {**body(SIM_ID, "0.5.0"), "visibility": "group"}
     snapshot = remote(FakeRegistry(SHIPPED + [private_tool, uses_it, private_pipeline])).snapshot()
-    assert ("hydrowf/ngiab-run", "9.0.0") not in {(x.id, x.version) for x in snapshot.legos}
+    assert ("hydrowf/ngiab-run", "9.0.0") not in {(x.id, x.version) for x in snapshot.entries}
     assert f"{SIM}@0.4.0" not in snapshot.processes and f"{SIM}@0.5.0" not in snapshot.processes
 
 
@@ -219,7 +219,7 @@ def test_an_answer_that_is_not_a_list_is_an_error(answer):
         remote(lambda url: answer).processes()
 
 
-def test_elements_that_are_not_legos_are_left_out_alone():
+def test_elements_that_are_not_entries_are_left_out_alone():
     processes = remote(FakeRegistry(SHIPPED + [3, "x", None, []])).processes()
     assert f"{SIM}@0.1.0" in processes
 
@@ -314,10 +314,10 @@ def registry_manager(fake):
     })
 
 
-def test_results_find_an_outputs_data_lego_in_the_registry():
+def test_results_find_an_outputs_datatype_in_the_registry():
     with caller.acting_as(ME):
         results = registry_manager(FakeRegistry()).get_job_result("job-done")[1]
-    # a run from before formats: its output's data lego at the latest version
+    # a run from before formats: its output's datatype at the latest version
     assert results["cng"]["item"]["properties"]["hydrowf:data"] == f"hydrowf/ngen-cng@{latest('hydrowf/ngen-cng')}"
 
 
@@ -383,18 +383,18 @@ def server():
     httpd.server_close()
 
 
-def test_fetch_reads_the_public_legos(server):
+def test_fetch_reads_the_public_entries(server):
     url, routes = server
-    routes["/legos"] = (200, {"Content-Type": "application/json"}, json.dumps(SHIPPED).encode())
+    routes["/entries"] = (200, {"Content-Type": "application/json"}, json.dumps(SHIPPED).encode())
     assert f"{SIM}@0.1.0" in RemoteRegistry(url + "/").processes()        # a trailing slash is fine
 
 
 def test_fetch_does_not_follow_redirects(server):
     url, routes = server
-    routes["/legos"] = (302, {"Location": url + "/elsewhere"}, b"")
+    routes["/entries"] = (302, {"Location": url + "/elsewhere"}, b"")
     routes["/elsewhere"] = (200, {}, json.dumps(SHIPPED).encode())
     with pytest.raises(RegistryError, match="answered 302"):
-        fetch_legos(url)
+        fetch_entries(url)
 
 
 def drip(payload, every=0.2):
@@ -434,25 +434,25 @@ def slow_headers(request):
                          ids=["slow-body", "slow-chunked-body", "slow-headers"])
 def test_a_slow_registry_is_cut_at_the_deadline(server, monkeypatch, route):
     url, routes = server
-    routes["/legos"] = route
+    routes["/entries"] = route
     monkeypatch.setattr(registry_module, "DEADLINE", 0.5)
     started = time.monotonic()
     with pytest.raises(RegistryError, match="took over 0.5 s"):
-        fetch_legos(url)
+        fetch_entries(url)
     assert time.monotonic() - started < 2                     # the whole answer would take 20 s
 
 
 def test_fetch_refuses_a_huge_answer(server, monkeypatch):
     url, routes = server
-    routes["/legos"] = (200, {}, json.dumps(SHIPPED).encode())
+    routes["/entries"] = (200, {}, json.dumps(SHIPPED).encode())
     monkeypatch.setattr(registry_module, "MAX_BYTES", 1000)
     with pytest.raises(RegistryError, match="over 1000 bytes"):
-        fetch_legos(url)
+        fetch_entries(url)
 
 
 def test_fetch_refuses_urls_that_are_not_http():
     with pytest.raises(RegistryError, match="not http"):
-        fetch_legos("file:///etc")
+        fetch_entries("file:///etc")
 
 
 def test_an_answer_cut_short_is_refused(server):
@@ -463,14 +463,14 @@ def test_an_answer_cut_short_is_refused(server):
         request.send_header("Content-Length", "1000")
         request.end_headers()
         request.wfile.write(b"[]")
-    routes["/legos"] = short
+    routes["/entries"] = short
     with pytest.raises(RegistryError, match="cut short"):
-        fetch_legos(url)
+        fetch_entries(url)
 
 
 def test_a_declared_answer_over_max_bytes_is_refused_before_reading(server, monkeypatch):
     url, routes = server
-    routes["/legos"] = (200, {"Content-Length": "5000"}, b"[]" + b" " * 4998)
+    routes["/entries"] = (200, {"Content-Length": "5000"}, b"[]" + b" " * 4998)
     monkeypatch.setattr(registry_module, "MAX_BYTES", 1000)
     with pytest.raises(RegistryError, match="over 1000 bytes"):
-        fetch_legos(url)
+        fetch_entries(url)
