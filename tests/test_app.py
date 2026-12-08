@@ -74,6 +74,13 @@ def bearer(sub=ME, **claims):
 # ---- routes: under server.url's path, open catalogue, jobs need a token
 
 
+def test_the_landing_page_says_which_runner_runs_the_jobs(client):
+    page = client.get("/ogc", params={"f": "json"})
+    assert page.status_code == 200
+    assert page.json()["runner"] == "argo"
+    assert any(link["rel"] == "self" for link in page.json()["links"])        # still pygeoapi's page
+
+
 @pytest.mark.parametrize("path", ["/ogc", "/ogc/conformance", "/ogc/openapi", "/ogc/processes",
                                   "/ogc/processes/hydrowf:ngiab-simulation"])
 def test_the_catalogue_is_open(client, path):

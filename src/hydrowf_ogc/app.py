@@ -9,6 +9,7 @@ The routes live under the path of server.url (http://<host>/ogc serves /ogc/proc
 pygeoapi builds every link as server.url + "/processes":
 
     GET    /  /conformance  /openapi  /processes  /processes/{id}   open: anyone may read the catalogue
+                                                                     (/ also says "runner": argo, hpc)
     POST   /processes/{id}/execution                                 a bearer token: the job is theirs
     GET    /jobs  /jobs/{id}  /jobs/{id}/results                     a bearer token: their jobs only
     GET    /jobs/{id}/credentials                                    read keys for their job's outputs (no-store)
@@ -236,6 +237,16 @@ def job_credentials(api: API, api_request: APIRequest, job_id: str) -> Result:
     except IssuerUnavailable as err:                   # STS unreachable or refusing
         LOGGER.warning("credentials for %s: %s", job_id, err)
         return dict(NO_STORE), HTTPStatus.SERVICE_UNAVAILABLE, {"error": "read keys can't be issued right now"}
+
+
+def landing_page(api: API, api_request: APIRequest) -> Result:
+    """GET /: pygeoapi's landing page, with "runner": what runs this instance's jobs (argo, hpc), so a client
+    (hydrowf-py's OgcRunner) knows which tools it can run here without being told."""
+    headers, status, content = core_api.landing_page(api, api_request)
+    if status == HTTPStatus.OK and "json" in str(headers.get("Content-Type", "")):     # not ?f=html
+        page = json.loads(content) if isinstance(content, (str, bytes)) else dict(content)
+        content = json.dumps({**page, "runner": api.manager.runner})
+    return headers, status, content
 
 
 def job_steps(api: API, api_request: APIRequest, job_id: str) -> Result:
@@ -586,7 +597,7 @@ def create_app(config: dict, openapi: dict, bearer: BearerAuth | None) -> Starle
                 done.set()
 
     app = Starlette(lifespan=lifespan, routes=[
-        route("", {"GET": core_api.landing_page}, open_reads=True),
+        route("", {"GET": landing_page}, open_reads=True),
         route("/conformance", {"GET": core_api.conformance}, open_reads=True),
         route("/openapi", {"GET": core_api.openapi_}, open_reads=True),
         route("/processes", {"GET": processes_api.describe_processes}, open_reads=True),
