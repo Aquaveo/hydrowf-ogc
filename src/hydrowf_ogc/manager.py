@@ -690,7 +690,8 @@ class ArgoManager(BaseManager):
         return {"jobs": jobs[start:start + limit] if limit else jobs[start:], "numberMatched": len(jobs)}
 
     def get_job_steps(self, job_id: str, run: RunStatus | None = None) -> dict:
-        """{"jobID", "steps": {step: status}} for the caller's job, statuses as STEP_STATUS words, and, when
+        """{"jobID", "steps": {step: status}} for the caller's job, statuses as STEP_STATUS words, "pipeline":
+        {"id", "version"} it ran (a client draws its steps; not for runs from before versions), and, when
         outputs were reused, "cached": {"<step>/<output>": "id@version"}, and when it kept any, "kept":
         ["<step>/<output>", ...] (what publish_output may publish once it succeeds), and while it is paused at
         the storage quota, "paused": {"since", "until"} (null until the step at work finishes). Every step of
@@ -710,7 +711,10 @@ class ArgoManager(BaseManager):
         steps.update({name: word for name, word in not_run.items() if name not in steps})
         paused = {"since": format_datetime(run.paused_since),
                   "until": format_datetime(stop_at(run, self.pause_days))} if run.suspended else None
-        return {"jobID": job_id, "steps": steps, **({"cached": dict(run.cached)} if run.cached else {}),
+        version = run.labels.get("hydrowf/version", "")
+        return {"jobID": job_id, "steps": steps,
+                **({"pipeline": {"id": run.pipeline, "version": version}} if version else {}),
+                **({"cached": dict(run.cached)} if run.cached else {}),
                 **({"kept": list(run.keep)} if run.keep else {}), **({"paused": paused} if paused else {})}
 
     def get_step_log(self, job_id: str, step: str, tail: int = LOG_LINES) -> dict:

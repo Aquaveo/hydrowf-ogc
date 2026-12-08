@@ -349,7 +349,8 @@ def test_every_planned_step_is_listed_with_its_status(client, runtime):
     answer = steps_of(client, job)
     assert answer.status_code == 200, answer.text
     assert answer.json() == {"jobID": job, "steps": {first: "successful", second: "running",
-                                                     **{name: "pending" for name in rest}}}
+                                                     **{name: "pending" for name in rest}},
+                             "pipeline": {"id": private()["id"], "version": private()["version"]}}
 
 
 def test_steps_that_never_ran_in_a_finished_job_are_skipped(client, runtime):

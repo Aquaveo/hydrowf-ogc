@@ -281,6 +281,11 @@ def test_a_reused_step_is_cached_naming_its_entry_and_one_only_it_read_from_skip
     assert answer["cached"] == {"count/counts": "bob/counts@1.0.0"}
 
 
+def test_the_steps_name_the_pipeline_version_the_job_ran():
+    answer = manager_for(registry_with(), StepRuntime([reused_run()])).get_job_steps(JOB)
+    assert answer["pipeline"] == {"id": "hydrowf/words-flow", "version": "1.0.0"}
+
+
 def test_a_reused_pipeline_output_links_the_entry_it_reused():
     run = reused_run(cached={"count/counts": "bob/counts@1.0.0"}, cached_outputs={"counts": "bob/counts@1.0.0"})
     results = manager_for(registry_with(COUNTS), StepRuntime([run])).get_job_result(JOB)[1]
