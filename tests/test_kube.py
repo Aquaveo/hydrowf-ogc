@@ -66,7 +66,7 @@ def test_a_pod_log_is_text_asked_for_a_container_a_tail_and_a_size(token_file):
     request = k.opener.requests[0][0]
     assert request.full_url == ("https://10.0.0.1:443/api/v1/namespaces/argo/pods/a%2Fb/log"
                                 "?container=main&tailLines=220&limitBytes=4096")
-    assert request.get_header("Accept") == "text/plain"
+    assert request.get_header("Accept") == "*/*"                # not text/plain alone: the API answers 406
 
 
 def test_a_refusal_carries_its_status(token_file):

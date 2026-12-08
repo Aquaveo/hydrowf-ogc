@@ -92,7 +92,8 @@ class Kube:
         (under MAX_BYTES), as the bytes the container wrote. A container not started yet is a 400, a pod gone a
         404 (KubeError.status)."""
         query = urlencode({"container": container, "tailLines": tail_lines, "limitBytes": limit_bytes})
-        return self._fetch("GET", f"{pod_path(namespace, name)}/log?{query}", accept="text/plain")
+        # the API refuses (406) an Accept of only text/plain, though it answers a log as plain text
+        return self._fetch("GET", f"{pod_path(namespace, name)}/log?{query}", accept="*/*")
 
 
 def pod_path(namespace: str, name: str) -> str:
