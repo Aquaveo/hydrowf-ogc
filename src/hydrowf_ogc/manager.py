@@ -337,6 +337,8 @@ def job_lookup(job_id: str) -> Iterator[None]:
 
 
 class ArgoManager(BaseManager):
+    runner = "argo"                  # what runs this instance's jobs: the landing page says so (a tool's runs_on)
+
     # pygeoapi's execute_process keeps the processor it runs on the manager (self.processor), set and
     # read back within one call. One manager serves every request thread, so a shared attribute would let
     # two concurrent executions swap processors: here it is per thread.
