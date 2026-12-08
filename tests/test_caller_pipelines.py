@@ -18,6 +18,8 @@ from test_registry_processes import CONFIG, REPO, SHIPPED, SIM, SIM_ID, Clock, b
 from hydrowf_core.auth import BearerAuth
 from hydrowf_ogc import app as service, caller
 from hydrowf_ogc import registry as registry_module
+from hydrowf_ogc import manager as manager_module
+from hydrowf_ogc.kube import KubeError
 from hydrowf_ogc.registry import RETRY_AFTER, RegistryError, RemoteRegistry, fetch_entries
 
 MINE_ID = "alice/my-flow"               # the caller's own pipeline
@@ -224,15 +226,36 @@ def runtime():
     return FakeRuntime()
 
 
+class FakeKube:
+    """A Kubernetes API with one pod log (or an error), recording each log read. It cuts as kubelet does: the
+    last `tail_lines` lines, then at most `limit_bytes` of them from their start."""
+
+    def __init__(self, log="", error=None):
+        self.log, self.error, self.asked = log, error, []
+
+    def pod_log(self, namespace, name, container, tail_lines, limit_bytes):
+        self.asked.append((namespace, name, container, tail_lines, limit_bytes))
+        if self.error:
+            raise self.error
+        lines = self.log.split("\n")
+        lines = lines[:-1] if lines[-1] == "" else lines        # kubelet counts the lines a final newline ends
+        return "\n".join(lines[-tail_lines:]).encode()[:limit_bytes]
+
+
 @pytest.fixture
-def client(fake, runtime, monkeypatch):
+def kube():
+    return FakeKube()
+
+
+@pytest.fixture
+def client(fake, runtime, kube, monkeypatch):
     monkeypatch.setenv("PYGEOAPI_CONFIG", str(CONFIG))
     monkeypatch.setenv("PYGEOAPI_SERVER_URL", URL)
     monkeypatch.setenv("HYDROWF_REGISTRY", str(REPO / "registry" / "entries.yaml"))
     monkeypatch.delenv("HYDROWF_REGISTRY_URL", raising=False)
     config = get_config()
     manager = config["server"]["manager"]
-    manager["runtime"], manager["registry_fetch"] = runtime, fake
+    manager["runtime"], manager["registry_fetch"], manager["kube"] = runtime, fake, kube
     manager["connection"]["registry"] = {"url": "http://registry.test", "ttl": 1}
     config["resources"] = {}
     app = service.create_app(config, get_oas(copy.deepcopy(config)), BearerAuth(ISSUER, AUDIENCE, keys=StubKeys()))
@@ -343,6 +366,142 @@ def test_someone_elses_job_steps_are_404_and_a_token_is_needed(client, runtime):
     assert steps_of(client, job, SOMEONE).status_code == 404
     assert client.get(f"/ogc/jobs/{job}/steps").status_code == 401
     assert steps_of(client, "no-such-job").status_code == 404
+
+
+# ---- a step's log
+
+
+EMISSARY = 'time=2026-12-08T18:04:43Z level=INFO msg="capturing logs" argo=true'
+
+
+def running_step(client, runtime, pod="job-x-step-1234"):
+    """A started job whose first step runs in `pod`; that step's name."""
+    job = started(client, runtime)
+    first = private()["steps"][0]["name"]
+    runtime.runs[job] = dataclasses.replace(runtime.runs[job], phase="Running", steps={first: "Running"},
+                                            step_pods={first: (pod, "Running")})
+    return job, first
+
+
+def log_of(client, job_id, step, sub=ME, **params):
+    return client.get(f"/ogc/jobs/{job_id}/steps/{step}/log", params=params, headers=auth(sub))
+
+
+def test_a_running_steps_log_is_its_tools_lines_from_its_pods_main_container(client, runtime, kube):
+    job, step = running_step(client, runtime)
+    kube.log = "\n".join([EMISSARY, "reading forcings", "day 1 of 30", EMISSARY])
+    answer = log_of(client, job, step)
+    assert answer.status_code == 200, answer.text
+    assert answer.json() == {"jobID": job, "step": step, "status": "running",
+                             "log": "reading forcings\nday 1 of 30", "truncated": False}
+    assert kube.asked == [("argo", "job-x-step-1234", "main", 221, 256 * 1024)]   # 200 + room for Argo's, + 1
+    assert answer.headers["Cache-Control"] == "no-store"                          # a log may hold secrets
+
+
+def test_only_argos_own_lines_are_left_out(client, runtime, kube):
+    job, step = running_step(client, runtime)
+    kube.log = "\n".join([EMISSARY, "ngen --set argo=true", 'time=1 level=INFO msg="x" argo=true error=<nil>'])
+    assert log_of(client, job, step).json()["log"] == "ngen --set argo=true"
+
+
+def test_a_log_whose_newest_lines_dont_fit_is_asked_again_for_fewer(client, runtime, kube):
+    job, step = running_step(client, runtime)
+    kube.log = "\n".join(f"{n:04d} " + "x" * 2000 for n in range(1, 301))          # 300 lines of ~2 KB: 600 KB
+    answer = log_of(client, job, step).json()
+    lines = answer["log"].splitlines()
+    assert lines[-1].startswith("0300 ") and len(lines[-1]) == 2005 and answer["truncated"] is True   # the newest
+    assert [ask[3] for ask in kube.asked][0] == 221 and len(kube.asked) > 1
+
+
+def test_a_progress_bars_carriage_returns_stay_in_its_line(client, runtime, kube):
+    job, step = running_step(client, runtime)
+    kube.log = "start\n10%\r20%\r30%\ndone\n"
+    answer = log_of(client, job, step, tail="2").json()
+    assert answer["log"] == "10%\r20%\r30%\ndone" and answer["truncated"] is True
+
+
+def test_a_running_pod_gone_is_a_warning(client, runtime, kube, caplog):
+    job, step = running_step(client, runtime)
+    kube.error = KubeError("GET ...: 404", transient=False, status=404)
+    with caplog.at_level("INFO", logger="hydrowf_ogc.manager"):
+        log_of(client, job, step)
+    assert [r.levelname for r in caplog.records if "read as empty" in r.message] == ["WARNING"]
+
+
+def test_one_line_over_the_byte_limit_is_read_twice_and_shown_cut(client, runtime, kube):
+    job, step = running_step(client, runtime)
+    kube.log = "x" * (256 * 1024 + 10)
+    answer = log_of(client, job, step).json()
+    assert [ask[3] for ask in kube.asked] == [221, 1] and answer["truncated"] is True
+    assert answer["log"] == "x" * (256 * 1024)                                     # its start, not nothing
+
+
+def test_a_log_of_exactly_the_tail_is_whole(client, runtime, kube):
+    job, step = running_step(client, runtime)
+    kube.log = "\n".join(f"line {n}" for n in range(1, 221))                    # tail + room for Argo's lines
+    answer = log_of(client, job, step, tail="220").json()
+    assert answer["truncated"] is False and answer["log"].startswith("line 1\n")
+
+
+def test_logs_not_set_up_are_a_503_and_set_up_on_a_later_read(client, runtime, kube, monkeypatch):
+    job, step = running_step(client, runtime)
+    manager = client.app.state.api.manager
+    manager._kube = None                                       # as the service starts: built on the first read
+
+    def not_set_up():
+        raise ValueError("not in a cluster and no HYDROWF_K8S_API")
+    monkeypatch.setattr(manager_module, "kube_from_env", not_set_up)
+    answer = log_of(client, job, step)
+    assert answer.status_code == 503 and answer.json() == {"error": "step logs aren't set up on this service"}
+    kube.log = "hello"
+    monkeypatch.setattr(manager_module, "kube_from_env", lambda: kube)
+    assert log_of(client, job, step).json()["log"] == "hello"
+
+
+def test_the_tail_is_the_last_lines_and_says_when_earlier_ones_were_left_out(client, runtime, kube):
+    job, step = running_step(client, runtime)
+    kube.log = "\n".join(f"line {n}" for n in range(1, 101))
+    answer = log_of(client, job, step, tail="3").json()
+    assert answer["log"] == "line 98\nline 99\nline 100" and answer["truncated"] is True
+    assert log_of(client, job, step, tail="5000").json()["truncated"] is False      # at most 1000: all 100
+    assert kube.asked[-1][3] == 1000 + 21
+    assert log_of(client, job, step, tail="lots").status_code == 400
+
+
+def test_a_step_without_a_pod_has_an_empty_log(client, runtime, kube):
+    job = started(client, runtime)
+    first, second = [step["name"] for step in private()["steps"]][:2]
+    runtime.runs[job] = dataclasses.replace(runtime.runs[job], phase="Running", steps={first: "Running"})
+    answer = log_of(client, job, second).json()                       # pending: not started
+    assert (answer["status"], answer["log"], answer["truncated"]) == ("pending", "", False)
+    assert log_of(client, job, first).json()["log"] == ""             # running, its pods not told apart (a retry)
+    assert kube.asked == []
+
+
+@pytest.mark.parametrize("status", [400, 404], ids=["container-not-started", "pod-gone"])
+def test_a_pod_not_started_or_gone_has_an_empty_log(client, runtime, kube, status):
+    job, step = running_step(client, runtime)
+    kube.error = KubeError("GET ...", transient=False, status=status)
+    answer = log_of(client, job, step)
+    assert answer.status_code == 200 and answer.json()["log"] == ""
+
+
+@pytest.mark.parametrize("error", [KubeError("GET ...: 403", transient=False, status=403),
+                                   KubeError("GET ...: URLError", transient=True)], ids=["refused", "unreachable"])
+def test_a_log_the_cluster_wont_give_is_a_503(client, runtime, kube, error):
+    job, step = running_step(client, runtime)
+    kube.error = error
+    answer = log_of(client, job, step)
+    assert answer.status_code == 503 and answer.json() == {"error": "the step's log can't be read right now"}
+
+
+def test_someone_elses_or_an_unknown_steps_log_is_404_and_a_token_is_needed(client, runtime, kube):
+    job, step = running_step(client, runtime)
+    assert log_of(client, job, step, SOMEONE).status_code == 404
+    assert log_of(client, job, "no-such-step").status_code == 404
+    assert log_of(client, "no-such-job", step).status_code == 404
+    assert client.get(f"/ogc/jobs/{job}/steps/{step}/log").status_code == 401
+    assert kube.asked == []
 
 
 def test_steps_come_in_the_pipelines_order(client, runtime):

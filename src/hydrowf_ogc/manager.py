@@ -77,6 +77,7 @@ from hydrowf_ogc import caller, catalog, stac
 from hydrowf_ogc.credentials import Vendor, policy_fits, vendor_from
 from hydrowf_ogc.deletes import Eraser, Undeletable, erased, overlaps
 from hydrowf_ogc.downloads import Presigner, TooLarge, clean_key, presigner_from, split_s3_url
+from hydrowf_ogc.kube import Kube, KubeError, kube_from_env
 from hydrowf_ogc.processor import PipelineProcessor
 from hydrowf_ogc.publish import Publisher, Unpublishable, publisher_from, stored
 from hydrowf_ogc.pause import CHECK_SECONDS, PAUSE_DAYS, Pauser, stop_at
@@ -121,6 +122,17 @@ class RegistryUnavailable(ProcessorExecuteError):
 
 class CredentialsUnavailable(Exception):
     """No read keys for this job (none offered, or its outputs can't be scoped): a 404."""
+
+
+class LogsUnavailable(Exception):
+    """A step's log can't be read right now (the API server unreachable or refusing, or not set up): a 503."""
+
+
+LOG_LINES, MAX_LOG_LINES, LOG_BYTES = 200, 1000, 256 * 1024     # a step log's tail: default, most, bytes
+# Argo's emissary writes its own lines into the step container's log, all in one logfmt shape: not the tool's
+ARGO_LINE = re.compile(r"^time=\S+ level=\w+ msg=.* argo=true(?: |$)")
+ARGO_SLACK = 20                       # lines asked beyond the tail, for the emissary's dropped from it
+LOG_TRIES = 4                         # asks for fewer lines when the newest don't fit in LOG_BYTES
 
 
 PUBLISH_FIELDS = {"id", "version", "title", "description", "visibility", "extent"}   # all a client may set
@@ -357,6 +369,7 @@ class ArgoManager(BaseManager):
         self.registry = registry_from(argo.get("registry"), manager_def.get("registry_fetch"))
         self.vendor: Vendor | None = manager_def.get("vendor") or vendor_from(argo.get("credentials"))
         self.namespace: str = argo.get("namespace", "argo")
+        self._kube: Kube | None = manager_def.get("kube")      # tests pass a fake; else built when a log is read
         self.reader: Reader | None = manager_def.get("reader") or reader_from(
             (argo.get("credentials") or {}).get("steps"), self.bucket, self.vendor)
         self.publisher: Publisher | None = manager_def.get("publisher") or publisher_from(
@@ -674,7 +687,7 @@ class ArgoManager(BaseManager):
         start = offset or 0
         return {"jobs": jobs[start:start + limit] if limit else jobs[start:], "numberMatched": len(jobs)}
 
-    def get_job_steps(self, job_id: str) -> dict:
+    def get_job_steps(self, job_id: str, run: RunStatus | None = None) -> dict:
         """{"jobID", "steps": {step: status}} for the caller's job, statuses as STEP_STATUS words, and, when
         outputs were reused, "cached": {"<step>/<output>": "id@version"}, and when it kept any, "kept":
         ["<step>/<output>", ...] (what publish_output may publish once it succeeds), and while it is paused at
@@ -682,7 +695,7 @@ class ArgoManager(BaseManager):
         the job's pipeline is listed when the pipeline is still offered; a reused step is cached, a step only
         reused steps read from skipped, and any other step the runner never started is pending while the job
         runs, and skipped once it has finished (a step before it failed)."""
-        run = self._run(job_id)
+        run = run or self._run(job_id)
         found = self.pipeline_entries(run.pipeline, run.labels.get("hydrowf/version", ""))
         planned = [step.name for step in found[0].steps] if found else []
         cached = {ref.partition("/")[0] for ref in run.cached}
@@ -697,6 +710,61 @@ class ArgoManager(BaseManager):
                   "until": format_datetime(stop_at(run, self.pause_days))} if run.suspended else None
         return {"jobID": job_id, "steps": steps, **({"cached": dict(run.cached)} if run.cached else {}),
                 **({"kept": list(run.keep)} if run.keep else {}), **({"paused": paused} if paused else {})}
+
+    def get_step_log(self, job_id: str, step: str, tail: int = LOG_LINES) -> dict:
+        """{"jobID", "step", "status", "log", "truncated"} for a step of the caller's job: the last `tail` lines
+        its tool wrote (Argo's own lines left out), as Kubernetes keeps them while the step's pod is there. Empty
+        while the step hasn't started, once the pod is gone (the run's TTL), and for a step Argo retried (its
+        pods aren't told apart: RunStatus.step_pods). A step not in the job is a JobNotFoundError (404)."""
+        run = self._run(job_id)
+        status = self.get_job_steps(job_id, run)["steps"]
+        if step not in status:
+            raise JobNotFoundError(f"no step {step} in job {job_id}")
+        pod = run.step_pods.get(step)
+        asked = tail + ARGO_SLACK + 1                  # one more than kept: more lines than that means earlier ones
+        text, cut = self._pod_log(*pod, asked) if pod else ("", False)
+        written = text.split("\n")                    # Kubernetes' lines: a progress bar's "\r" stays in its line
+        if written[-1] == "":
+            written.pop()                              # the newline ending the last line
+        lines = [line for line in written if not ARGO_LINE.match(line)]
+        return {"jobID": job_id, "step": step, "status": status[step], "log": "\n".join(lines[-tail:]),
+                "truncated": cut or len(written) >= asked or len(lines) > tail}
+
+    def _pod_log(self, pod: str, phase: str, lines: int) -> tuple[str, bool]:
+        """The newest of the last `lines` lines of `pod`'s main container that fit in LOG_BYTES, and whether
+        some were left out to fit. Kubernetes cuts at limitBytes from the start of the tail it was asked for
+        (the oldest lines kept, the newest dropped), so an answer that fills it is asked again for fewer."""
+        wanted = lines
+        for _ in range(LOG_TRIES):
+            raw = self._read_log(pod, phase, lines)
+            if len(raw) < LOG_BYTES:
+                return raw.decode("utf-8", "replace"), lines < wanted
+            fewer = max(1, raw.count(b"\n") // 2)         # the newest half of the whole lines that fitted
+            if fewer == lines:
+                break                                    # one line over LOG_BYTES: there is no fewer to ask for
+            lines = fewer
+        # shortcut: lines longer than LOG_BYTES / 2**LOG_TRIES still give the window's oldest whole lines (or the
+        # start of a newest line that alone is over LOG_BYTES); rare, such a tool would need a sinceTime read
+        whole = raw.rpartition(b"\n")[0]
+        return (whole or raw).decode("utf-8", "replace"), True
+
+    def _read_log(self, pod: str, phase: str, lines: int) -> bytes:
+        if self._kube is None:
+            try:
+                self._kube = kube_from_env()
+            except ValueError as err:
+                LOGGER.warning("%s", err)
+                raise LogsUnavailable("step logs aren't set up on this service") from None
+        try:
+            return self._kube.pod_log(self.namespace, pod, "main", lines, LOG_BYTES)
+        except KubeError as err:
+            if err.status in (400, 404):             # the container not started yet, or the pod gone (the TTL)
+                # a running step's pod gone: its name isn't Argo's (pod naming, namespace), every log reads empty
+                level = logging.WARNING if err.status == 404 and phase == "Running" else logging.INFO
+                LOGGER.log(level, "step log of %s (%s): %s, read as empty", pod, phase, err)
+                return b""
+            LOGGER.warning("step log of %s: %s", pod, err)
+            raise LogsUnavailable("the step's log can't be read right now") from None
 
     def pauser(self) -> Pauser | None:
         """The storage quota's watcher (pause.py); None without a quota."""

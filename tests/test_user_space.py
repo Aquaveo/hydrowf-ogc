@@ -5,7 +5,7 @@ import json
 import pytest
 from test_caller_pipelines import INPUTS as PRIVATE_INPUTS
 from test_caller_pipelines import MINE as MY_FLOW
-from test_caller_pipelines import auth, client, fake, runtime  # noqa: F401  (fixtures)
+from test_caller_pipelines import auth, client, fake, kube, runtime  # noqa: F401  (fixtures)
 from test_manager import DONE, INPUTS, ME, MINE, SOMEONE, FakeRuntime, manager, run_with
 
 from hydrowf_core.adapters.argo_runtime import RunStatus
