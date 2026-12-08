@@ -13,6 +13,7 @@ pygeoapi builds every link as server.url + "/processes":
     GET    /jobs  /jobs/{id}  /jobs/{id}/results                     a bearer token: their jobs only
     GET    /jobs/{id}/credentials                                    read keys for their job's outputs (no-store)
     GET    /jobs/{id}/steps                                          each step's status in their job
+    GET    /jobs/{id}/steps/{step}/log[?tail=]                       the end of a step's log in their job
     POST   /jobs/{id}/outputs/{step}/{output}/publish                a kept output as a data source of theirs
     POST   /jobs/{id}/resume                                         their job paused at the storage quota
     GET    /datatypes  /data[?type=&owner=me]  /data/{ns}/{name}/{v}  open: public data; their own with a token
@@ -63,7 +64,7 @@ from hydrowf_ogc.caller import identity as caller_identity
 from hydrowf_ogc.credentials import IssuerUnavailable
 from hydrowf_ogc.deletes import Undeletable
 from hydrowf_ogc import pause
-from hydrowf_ogc.manager import CredentialsUnavailable, Unpublishable
+from hydrowf_ogc.manager import LOG_LINES, MAX_LOG_LINES, CredentialsUnavailable, LogsUnavailable, Unpublishable
 from hydrowf_ogc.data import BucketUnavailable, NeedsToken, NoData
 from hydrowf_ogc.registry import RegistryError
 from hydrowf_ogc.uploads import NoUploads
@@ -245,6 +246,22 @@ def job_steps(api: API, api_request: APIRequest, job_id: str) -> Result:
         return headers, HTTPStatus.OK, api.manager.get_job_steps(job_id)
     except JobNotFoundError as err:
         return headers, HTTPStatus.NOT_FOUND, {"error": str(err)}
+
+
+def job_step_log(api: API, api_request: APIRequest, job_id: str, step: str) -> Result:
+    """GET /jobs/{id}/steps/{step}/log?tail=N: the end of a step's log in the caller's job
+    (ArgoManager.get_step_log), N lines (200; at most 1000). Read again to follow a running step."""
+    headers = {"Content-Type": "application/json"}
+    try:
+        tail = min(max(int(api_request.params.get("tail", LOG_LINES)), 1), MAX_LOG_LINES)
+    except ValueError:
+        return headers, HTTPStatus.BAD_REQUEST, {"error": "tail is a number of lines"}
+    try:
+        return dict(NO_STORE), HTTPStatus.OK, api.manager.get_step_log(job_id, step, tail)   # it may hold secrets
+    except JobNotFoundError as err:
+        return headers, HTTPStatus.NOT_FOUND, {"error": str(err)}
+    except LogsUnavailable as err:
+        return headers, HTTPStatus.SERVICE_UNAVAILABLE, {"error": str(err)}
 
 
 def job_publish(api: API, api_request: APIRequest, job_id: str, step: str, output: str) -> Result:
@@ -582,6 +599,7 @@ def create_app(config: dict, openapi: dict, bearer: BearerAuth | None) -> Starle
         Route(prefix + "/jobs/{job_id}/credentials", no_store(endpoint(api, bearer, {"GET": job_credentials}, False)),
               methods=["GET", "POST", "PUT", "PATCH", "DELETE"]),      # all answered (and no-store) by no_store
         route("/jobs/{job_id}/steps", {"GET": job_steps}),
+        route("/jobs/{job_id}/steps/{step}/log", {"GET": job_step_log}),
         route("/jobs/{job_id}/outputs/{step}/{output}", {"DELETE": job_output_delete}),
         route("/jobs/{job_id}/outputs/{step}/{output}/publish", {"POST": job_publish}),
         route("/jobs/{job_id}/resume", {"POST": job_resume}),

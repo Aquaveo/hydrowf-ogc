@@ -60,6 +60,21 @@ def test_a_pod_name_is_quoted_into_its_path(token_file):
     assert k.opener.requests[0][0].full_url == "https://10.0.0.1:443/api/v1/namespaces/argo/pods/a%2F..%2Fb"
 
 
+def test_a_pod_log_is_text_asked_for_a_container_a_tail_and_a_size(token_file):
+    k = kube_with(token_file, "reading forcings\nday 1 \xe2\x9c\x93".encode("latin-1"))
+    assert k.pod_log("argo", "a/b", "main", 220, 4096) == "reading forcings\nday 1 \u2713".encode()
+    request = k.opener.requests[0][0]
+    assert request.full_url == ("https://10.0.0.1:443/api/v1/namespaces/argo/pods/a%2Fb/log"
+                                "?container=main&tailLines=220&limitBytes=4096")
+    assert request.get_header("Accept") == "text/plain"
+
+
+def test_a_refusal_carries_its_status(token_file):
+    with pytest.raises(KubeError) as err:
+        kube_with(token_file, urllib.error.HTTPError("u", 400, "x", {}, None)).pod_log("argo", "p", "main", 1, 1)
+    assert err.value.status == 400 and err.value.transient is False
+
+
 @pytest.mark.parametrize("answer, transient", [
     (urllib.error.HTTPError("u", 503, "x", {}, None), True),
     (urllib.error.HTTPError("u", 429, "x", {}, None), True),
