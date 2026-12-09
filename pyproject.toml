@@ -22,7 +22,7 @@ dev = [
 ]
 
 [tool.uv.sources]
-hydrowf-core = { git = "https://github.com/Aquaveo/hydrowf-core", rev = "99e6c6f" }
+hydrowf-core = { git = "https://github.com/Aquaveo/hydrowf-core", rev = "675ab2d" }
 
 [build-system]
 requires = ["hatchling"]
