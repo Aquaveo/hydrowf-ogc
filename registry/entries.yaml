@@ -174,6 +174,63 @@
   cpu: 4
   ram_mb: 16384
 
+# 5.0.0: upstream ngiab_data_preprocess 5.0.0 from PyPI (no fork). The same inputs: `model` passes the old
+# single flag, which 5.0.0 maps to the same model chain (and warns is deprecated for --models)
+- kind: tool
+  id: hydrowf/ngiab-preprocess
+  version: 5.0.0
+  title: NGIAB data preprocess
+  image: ghcr.io/aquaveo/ngiab-preprocess@sha256:6a39edcb49f5bac72936b56b1dc3fa158caea0c08e09ec7b73b80b6c726e4f81   # 5.0.0
+  command: [cli]
+  # The preprocessor reads the hydrofabric from ~/.ngiab/hydrofabric/v2.2/, so HOME is the workdir.
+  env: {HOME: "{workdir}"}
+  files: {.ngiab/hydrofabric/v2.2/no_update: ""}       # stops validate_hydrofabric() from prompting
+  network: true                                         # forcings come from public S3 buckets
+  args:
+    - --output_root
+    - "{workdir}"
+    - -o
+    - "{workdir}/{run_name}"
+    - -s
+    - -f
+    - -r
+    - -i
+    - "{feature}"
+    - --start_date
+    - "{start_date}"
+    - --end_date
+    - "{end_date}"
+    - {when: model, args: ["--{model}"]}
+    - --source
+    - "{source}"
+    - --subset_type
+    - "{subset_type}"
+    - {when: nwm_gw, args: [--nwm_gw]}
+    - --precip_max_gap
+    - "{precip_max_gap}"
+  inputs:
+    # the forms ngiab_data_cli parses: gage-<id> is looked up, anything else becomes cat-<last part>;
+    # dates are strptime "%Y-%m-%d" or "%Y-%m-%d %H:%M"
+    - {name: feature, type: string, pattern: '(gage|cat|wb)-[0-9A-Za-z]+|[0-9]+',
+       description: "gage-01646500, or a catchment: cat-5173 (wb-5173 and 5173 mean the same)"}
+    - {name: start_date, type: string, pattern: '[0-9]{4}-[0-9]{2}-[0-9]{2}( [0-9]{2}:[0-9]{2})?', description: "2017-10-01 or 2017-10-01 06:00"}
+    - {name: end_date, type: string, pattern: '[0-9]{4}-[0-9]{2}-[0-9]{2}( [0-9]{2}:[0-9]{2})?'}
+    - {name: model, type: enum, symbols: [lstm, lstm_rust, dhbv2, dhbv2_daily, summa, snow17, sacsma],
+       optional: true, description: "empty = CFE + NOAH-OWP"}
+    - {name: source, type: enum, symbols: [nwm, aorc], default: nwm}
+    - {name: subset_type, type: enum, symbols: [nexus, catchment], default: nexus}
+    - {name: nwm_gw, type: boolean, default: false}
+    - {name: precip_max_gap, type: int, default: 6}
+    - {name: run_name, type: string, default: ngen-run}
+    - {name: hydrofabric, type: file, data: hydrowf/hydrofabric-gpkg,
+       path: .ngiab/hydrofabric/v2.2/conus_nextgen.gpkg}
+    - {name: hydrofabric_graph, type: file, data: hydrowf/hydrofabric-graph, optional: true,
+       path: .ngiab/hydrofabric/v2.2/conus_igraph_network.gpickle}
+  outputs:
+    - {name: ngen_run, type: directory, data: hydrowf/ngen-run, path: "{run_name}"}
+  cpu: 4
+  ram_mb: 16384
+
 # From hydrowf-tools nextgen/ngiab-run/ngiab-run.cwl. No command: the image's ENTRYPOINT
 # (/ngen/HelloNGEN.sh) takes <run dir> auto <procs> local.
 - kind: tool
@@ -445,6 +502,42 @@
     run: {step: run, output: ngen_run}
     cng: {step: to-cng, output: cng}
 
+# 0.3.0: the same steps; preprocess is upstream 5.0.0 (no fork), and to-cng is ngiab-to-cng 0.5.0 (a web-map
+# preview of each COG)
+- kind: pipeline
+  id: hydrowf/ngiab-simulation
+  version: 0.3.0
+  title: Preprocess, run NextGen, convert to cloud-native files
+  inputs:
+    - {name: feature, type: string}
+    - {name: start_date, type: string}
+    - {name: end_date, type: string}
+    - {name: hydrofabric, type: file, data: hydrowf/hydrofabric-gpkg}
+    - {name: hydrofabric_graph, type: file, data: hydrowf/hydrofabric-graph, optional: true,
+       description: "without it, the preprocessor builds the graph from the gpkg"}
+    - {name: configuration_name, type: string, default: ngiab_cfe_default}
+  steps:
+    - name: preprocess
+      tool: {id: hydrowf/ngiab-preprocess, version: 5.0.0}
+      inputs:
+        hydrofabric: {input: hydrofabric}
+        hydrofabric_graph: {input: hydrofabric_graph}
+        feature: {input: feature}
+        start_date: {input: start_date}
+        end_date: {input: end_date}
+    - name: run
+      tool: {id: hydrowf/ngiab-run, version: 2.1.0}
+      inputs:
+        ngen_run: {step: preprocess, output: ngen_run}
+    - name: to-cng
+      tool: {id: hydrowf/ngiab-to-cng, version: 0.5.0}
+      inputs:
+        ngen_run: {step: run, output: ngen_run}
+        configuration_name: {input: configuration_name}
+  outputs:
+    run: {step: run, output: ngen_run}
+    cng: {step: to-cng, output: cng}
+
 - kind: pipeline
   id: hydrowf/ngiab-calibration
   version: 0.2.0
@@ -485,6 +578,55 @@
         ngen_run: {step: calibrate, output: ngen_run}
     - name: to-cng
       tool: {id: hydrowf/ngiab-to-cng, version: 0.3.0}
+      inputs:
+        ngen_run: {step: run, output: ngen_run}
+        configuration_name: {input: configuration_name}
+  outputs:
+    run: {step: run, output: ngen_run}
+    cng: {step: to-cng, output: cng}
+
+# 0.3.0: the same steps; preprocess is upstream 5.0.0 (no fork), and to-cng is ngiab-to-cng 0.5.0 (a web-map
+# preview of each COG)
+- kind: pipeline
+  id: hydrowf/ngiab-calibration
+  version: 0.3.0
+  title: Preprocess, calibrate, run NextGen with the calibrated parameters, convert to cloud-native files
+  inputs:
+    # the only pipeline-level pattern, from the wiring: gage is also the preprocessor's feature, which
+    # reads a bare 01031510 as cat-01031510, so the prefix calibrate itself doesn't need is required here
+    - {name: gage, type: string, pattern: 'gage-[0-9A-Za-z]+',
+       description: "gage-01031510: the subset outlet and the calibration gage"}
+    - {name: start_date, type: string, description: "at least 2 years: warm-up, calibration, validation"}
+    - {name: end_date, type: string}
+    - {name: hydrofabric, type: file, data: hydrowf/hydrofabric-gpkg}
+    - {name: hydrofabric_graph, type: file, data: hydrowf/hydrofabric-graph, optional: true}
+    - {name: iterations, type: int, default: 100}
+    - {name: warmup_days, type: int, default: 365}
+    - {name: calibration_ratio, type: float, default: 0.5}
+    - {name: configuration_name, type: string, default: ngiab_cfe_calibrated}
+  steps:
+    - name: preprocess
+      tool: {id: hydrowf/ngiab-preprocess, version: 5.0.0}
+      inputs:
+        hydrofabric: {input: hydrofabric}
+        hydrofabric_graph: {input: hydrofabric_graph}
+        feature: {input: gage}
+        start_date: {input: start_date}
+        end_date: {input: end_date}
+    - name: calibrate
+      tool: {id: hydrowf/ngiab-calibrate, version: 0.2.0}
+      inputs:
+        ngen_run: {step: preprocess, output: ngen_run}
+        gage: {input: gage}                             # the wrapper strips "gage-"
+        iterations: {input: iterations}
+        warmup_days: {input: warmup_days}
+        calibration_ratio: {input: calibration_ratio}
+    - name: run
+      tool: {id: hydrowf/ngiab-run, version: 2.1.0}
+      inputs:
+        ngen_run: {step: calibrate, output: ngen_run}
+    - name: to-cng
+      tool: {id: hydrowf/ngiab-to-cng, version: 0.5.0}
       inputs:
         ngen_run: {step: run, output: ngen_run}
         configuration_name: {input: configuration_name}
@@ -778,6 +920,54 @@
   steps:
     - name: preprocess
       tool: {id: hydrowf/ngiab-preprocess, version: 4.9.5}
+      inputs:
+        hydrofabric: {input: hydrofabric}
+        hydrofabric_graph: {input: hydrofabric_graph}
+        feature: {input: feature}
+        start_date: {input: start_date}
+        end_date: {input: end_date}
+    - name: run
+      tool: {id: hydrowf/ngiab-run, version: 2.1.0}
+      inputs:
+        ngen_run: {step: preprocess, output: ngen_run}
+    - name: to-teehr
+      tool: {id: hydrowf/ngiab-to-cng, version: 0.4.1}
+      formats: {cng: hydrowf/teehr-timeseries}
+      inputs:
+        ngen_run: {step: run, output: ngen_run}
+        configuration_name: {input: configuration_name}
+    - name: evaluate                      # reads to-teehr's output in place (hydrowf-core design D.7)
+      tool: {id: hydrowf/teehr-evaluate, version: 0.1.1}
+      inputs:
+        timeseries: {step: to-teehr, output: cng}
+        metrics: {input: metrics}
+        baseline: {input: baseline}
+  outputs:
+    run: {step: run, output: ngen_run}
+    timeseries: {step: to-teehr, output: cng}
+    evaluation: {step: evaluate, output: evaluation}
+
+# 0.3.0: the same steps; preprocess is upstream 5.0.0 (no fork)
+- kind: pipeline
+  id: hydrowf/ngiab-evaluation
+  version: 0.3.0
+  title: Preprocess, run NextGen, evaluate it against USGS observations (TEEHR)
+  inputs:
+    - {name: feature, type: string}
+    - {name: start_date, type: string}
+    - {name: end_date, type: string}
+    - {name: hydrofabric, type: file, data: hydrowf/hydrofabric-gpkg}
+    - {name: hydrofabric_graph, type: file, data: hydrowf/hydrofabric-graph, optional: true,
+       description: "without it, the preprocessor builds the graph from the gpkg"}
+    - {name: configuration_name, type: string, default: ngiab_cfe_default, pattern: 'ngiab[A-Za-z0-9_-]*',
+       description: "the simulation's name in the metrics, starting with ngiab (so it can't be usgs_observations or nwm30_retrospective, TEEHR's own)"}
+    - {name: metrics, type: string, default: "kge,nse,relative_bias,rmsdr",
+       description: "comma-separated, from kge, kge_mod1, kge_mod2, nse, nnse, relative_bias, rmsdr, rmse, mae, pearson, r2, annual_peak_relative_bias; a repeated name is dropped"}
+    - {name: baseline, type: enum, symbols: [none, nwm30_retrospective], default: none,
+       description: "nwm30_retrospective also evaluates the NWM 3.0 retrospective at the same gages (1979-02 to 2023-01)"}
+  steps:
+    - name: preprocess
+      tool: {id: hydrowf/ngiab-preprocess, version: 5.0.0}
       inputs:
         hydrofabric: {input: hydrofabric}
         hydrofabric_graph: {input: hydrofabric_graph}
