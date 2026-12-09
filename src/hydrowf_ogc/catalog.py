@@ -63,13 +63,13 @@ class NotFound(LookupError):
 @dataclass(frozen=True)
 class Contents:
     """What a hosted entry holds, as far as Items say: from its manifest, its period, place and outputs (path,
-    format, schema; at most MAX_ITEM_FILES); else its files (as many); or the one object it is (`single`). The
-    folder (ending in "/") its paths are under, "" for one object or none known. Only this is kept, never the
-    whole manifest."""
+    format, schema, asset role; at most MAX_ITEM_FILES); else its files (as many); or the one object it is
+    (`single`). The folder (ending in "/") its paths are under, "" for one object or none known. Only this is
+    kept, never the whole manifest."""
     start: datetime | None = None
     end: datetime | None = None
     bbox: tuple[float, float, float, float] | None = None
-    outputs: tuple[tuple[str, str, str | None], ...] = ()
+    outputs: tuple[tuple[str, str, str | None, str], ...] = ()      # path, format, schema, asset role
     manifest_path: str | None = None
     files: tuple[str, ...] = ()
     truncated: bool = False
@@ -81,7 +81,7 @@ NOTHING = Contents()
 
 
 def from_manifest(manifest: Manifest, manifest_path: str, folder: str) -> Contents:
-    outputs = tuple((o.path, o.format, o.schema_) for o in manifest.outputs)
+    outputs = tuple((o.path, o.format, o.schema_, o.asset_role) for o in manifest.outputs)
     return Contents(start=manifest.start_datetime, end=manifest.end_datetime, bbox=manifest.bbox,
                     outputs=outputs[:MAX_ITEM_FILES], truncated=len(outputs) > MAX_ITEM_FILES,
                     manifest_path=manifest_path, folder=folder)
@@ -148,9 +148,9 @@ def assets(entry: DataSource, contents: Contents, base: str, bucket: str) -> dic
                                   "roles": ["data"]}}
     if contents.manifest_path is not None:
         out = {}
-        for path, fmt, schema in contents.outputs:
+        for path, fmt, schema, role in contents.outputs:
             store = fmt in DIRECTORY_FORMATS               # many objects: its s3 address, no single download
-            found = {"type": media_type(path, fmt), "roles": ["data"], "hydrowf:format": fmt,
+            found = {"type": media_type(path, fmt), "roles": [role], "hydrowf:format": fmt,
                      "href": f"s3://{bucket}/{contents.folder}{path}" if store else link + quote(path)}
             if schema:
                 found["hydrowf:schema"] = schema

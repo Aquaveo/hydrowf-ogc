@@ -60,7 +60,8 @@ UPLOAD = {"kind": "data", "id": "alice/basin", "version": "1.0.0", "title": "My 
           "extent": {"start_datetime": "2021-01-01T00:00:00Z", "end_datetime": "2021-06-30T00:00:00Z"}}
 MANIFEST = {"manifest_version": "0.2", "bbox": [-71.3, 44.9, -70.9, 45.2],
             "start_datetime": "2021-01-01T00:00:00Z", "end_datetime": "2021-06-30T00:00:00Z",
-            "outputs": [{"path": "basin.gpkg", "format": "other"}, {"path": "flows.zarr", "format": "zarr"}]}
+            "outputs": [{"path": "basin.gpkg", "format": "other"}, {"path": "flows.zarr", "format": "zarr"},
+                        {"path": "preview/basin.tif", "format": "cog", "role": "overview"}]}
 REGION = {"kind": "data", "id": "hydrowf/conus-region", "version": "1.0.0", "title": "CONUS region", "type": GPKG,
           "visibility": "public", "owner": "tool-authors",
           "location": "platform/hydrowf/conus-region/1.0.0/c1/region.gpkg",
@@ -190,6 +191,7 @@ def test_a_hosted_items_assets_come_from_its_manifest(client):
     assert assets["basin.gpkg"]["href"] == f"{URL}/data/alice/basin/1.0.0/files/basin.gpkg"     # stable link
     assert assets["flows.zarr"]["href"] == f"s3://my-bucket/{UPLOAD_DIR}flows.zarr"            # a store: s3
     assert assets["manifest.json"]["roles"] == ["metadata"]
+    assert assets["preview/basin.tif"]["roles"] == ["overview"] and assets["basin.gpkg"]["roles"] == ["data"]
 
 
 def test_a_public_entries_item_link_in_data_answers_with_its_item(client):
