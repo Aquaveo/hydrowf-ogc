@@ -91,6 +91,23 @@
   title: Hydrofabric network graph (igraph pickle)
   storage: {driver: stac, format: other}
 
+# 1.1.0: the same datatypes, with the file a value must be. Parameters name a datatype by id, so every tool
+# and pipeline input carrying one checks its latest version's pattern at submit (hydrowf-core README:
+# Validating inputs); 1.0.0 stays for the data and entries that name it.
+- kind: datatype
+  id: hydrowf/hydrofabric-gpkg
+  version: 1.1.0
+  title: Hydrofabric as a GeoPackage (ngen layout)
+  storage: {driver: stac, format: other}
+  pattern: '.+\.gpkg'
+
+- kind: datatype
+  id: hydrowf/hydrofabric-graph
+  version: 1.1.0
+  title: Hydrofabric network graph (igraph pickle)
+  storage: {driver: stac, format: other}
+  pattern: '.+\.gpickle'
+
 - kind: datatype
   id: hydrowf/ngen-run
   version: 1.0.0
