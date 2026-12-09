@@ -50,6 +50,24 @@ def test_the_shipped_registry_loads_with_both_pipelines():
     assert {"hydrowf/ngiab-simulation", "hydrowf/ngiab-calibration"} <= pipelines
 
 
+HYDROFABRIC = "s3://my-bucket/hydrofabric/v2.2/conus_nextgen.gpkg"
+GRAPH = "s3://my-bucket/hydrofabric/v2.2/conus_igraph_network.gpickle"
+SIMULATION_INPUTS = {"feature": "gage-01031510", "start_date": "2017-10-01", "end_date": "2017-10-31",
+                     "hydrofabric": HYDROFABRIC, "hydrofabric_graph": GRAPH}
+
+
+def test_the_hydrofabric_files_cant_be_swapped():
+    """The datatypes' patterns (hydrofabric-gpkg, hydrofabric-graph 1.1.0) hold for every pipeline carrying them."""
+    entries = load_entries(SHIPPED)
+    simulation = find_pipeline(entries, "hydrowf/ngiab-simulation", "0.2.0")
+    render(simulation, entries, SIMULATION_INPUTS, lambda image: None, name="job-1")
+    with pytest.raises(BadInputs, match=r"input hydrofabric: '.*conus_igraph_network.gpickle' does not match"):
+        render(simulation, entries, {**SIMULATION_INPUTS, "hydrofabric": GRAPH, "hydrofabric_graph": HYDROFABRIC},
+               lambda image: None, name="job-1")
+    schema = process_description(simulation, entries)["inputs"]["hydrofabric_graph"]["schema"]
+    assert schema["allOf"] == [{"pattern": r"^(?:.+\.gpickle)$"}]
+
+
 def test_calibration_renders_with_its_defaults():
     entries = load_entries(SHIPPED)
     workflow = render(find_pipeline(entries, "hydrowf/ngiab-calibration", "0.1.0"), entries, CALIBRATION_INPUTS,
