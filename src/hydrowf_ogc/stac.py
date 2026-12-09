@@ -77,10 +77,19 @@ class Input(Lenient):
     sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 
+ASSET_ROLES = {"data", "overview", "visual", "thumbnail"}     # the STAC roles a tool's output may take
+
+
 class Output(Lenient):
     path: RelativeKey
     format: Annotated[str, Field(max_length=32)]
     schema_: Annotated[Optional[str], Field(alias="schema", max_length=200)] = None
+    role: Annotated[Optional[str], Field(max_length=32)] = None     # manifest 0.5: "overview" for a map preview
+
+    @property
+    def asset_role(self) -> str:
+        """Its STAC asset role: the manifest's, when it is one of ASSET_ROLES, else data."""
+        return self.role if self.role in ASSET_ROLES else "data"
 
 
 class Manifest(Lenient):
@@ -184,7 +193,7 @@ def asset(output: Output, s3_url: str, presigner: Presigner) -> dict[str, Any]:
     `s3` alternate either way."""
     s3 = s3_url + output.path
     kind = MEDIA_TYPES.get(output.format) or mimetypes.guess_type(output.path)[0] or "application/octet-stream"
-    found: dict[str, Any] = {"type": kind, "roles": ["data"], "hydrowf:format": output.format}
+    found: dict[str, Any] = {"type": kind, "roles": [output.asset_role], "hydrowf:format": output.format}
     if output.schema_:
         found["hydrowf:schema"] = output.schema_
     if output.format in DIRECTORY_FORMATS:

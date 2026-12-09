@@ -55,6 +55,17 @@ def test_each_output_is_an_asset_typed_by_its_format():
     assert assets["hydrofabric/divides.parquet"]["hydrowf:format"] == "geoparquet"
 
 
+def test_an_outputs_role_is_its_assets_role_when_stac_knows_it():
+    """manifest 0.5 (ngiab-to-cng 0.5.0): a COG's web-map preview is an overview, which STAC Browser draws."""
+    v05 = {**copy.deepcopy(V02), "manifest_version": "0.5"}
+    v05["outputs"] += [{"path": "gridded/preview/precip_rate_total.tif", "format": "cog", "role": "overview"},
+                       {"path": "gridded/preview/odd.tif", "format": "cog", "role": "banner"}]
+    assets = item_of(v05)["assets"]
+    assert assets["gridded/preview/precip_rate_total.tif"]["roles"] == ["overview"]
+    assert assets["gridded/preview/odd.tif"]["roles"] == ["data"]                  # not a role we pass on
+    assert assets["gridded/cog/precip_rate_total.tif"]["roles"] == ["data"]        # no role: data
+
+
 def test_a_zarr_store_is_its_s3_address_with_no_download_link():
     zarr = item_of(V01)["assets"]["timeseries/catchment.zarr"]
     assert zarr == {"href": DIR + "timeseries/catchment.zarr", "type": "application/vnd+zarr",
