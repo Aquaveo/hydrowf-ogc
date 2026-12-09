@@ -5,7 +5,7 @@ from test_registry_processes import client, fake, runtime  # noqa: F401 (fixture
 
 PREPARE = "hydrowf:ngiab-prepare"          # its subset step reads {data: hydrowf/hydrofabric-v2.2@1.0.0}
 DATA = ("hydrowf/hydrofabric-v2.2", "1.0.0")
-INPUTS = {"outlet": "wb-1", "start": "2020-01-01", "end": "2020-01-02"}
+INPUTS = {"outlet": "cat-1", "start": "2020-01-01", "end": "2020-01-02"}
 
 
 def execute(client):  # noqa: F811
