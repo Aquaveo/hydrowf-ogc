@@ -236,6 +236,20 @@ def test_a_tools_own_file_names_are_listed_escaped_and_served(client):
     assert response.headers["Location"].split("?")[0].endswith("run/out/2026-01-01T00:00 a#b.nc")
 
 
+def test_a_file_is_readable_from_another_origin_as_the_catalog_is(client):
+    """STAC Browser fetches a COG asset from its own origin: the redirect, and its preflight, carry CORS."""
+    [listed] = client.get("/ogc/data/alice/run/1.0.0").json()["files"]
+    origin = {"Origin": "http://browser.test"}
+    response = client.get(listed["href"], headers=origin, follow_redirects=False)
+    assert response.status_code == 302 and response.headers["Access-Control-Allow-Origin"] == "*"
+    preflight = client.options(listed["href"], headers={**origin, "Access-Control-Request-Method": "GET",
+                                                        "Access-Control-Request-Headers": "range"})
+    assert preflight.status_code == 204 and preflight.headers["Access-Control-Allow-Origin"] == "*"
+    assert preflight.headers["Access-Control-Allow-Headers"] == "range"
+    missing = client.get("/ogc/data/alice/both/1.0.0/files/x", headers=origin, follow_redirects=False)
+    assert missing.status_code == 404 and missing.headers["Access-Control-Allow-Origin"] == "*"   # readable too
+
+
 def test_a_entry_s_shape_is_asked_of_the_bucket_once(client, presigner):
     for _ in range(3):
         client.get("/ogc/data/alice/run/1.0.0/files/x.nc", follow_redirects=False)

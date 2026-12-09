@@ -535,9 +535,9 @@ def allowed_headers(requested: str | None) -> str:
 
 
 def stac_route(handle, methods: list[str]):
-    """`handle` for a /stac path, readable from any origin: OPTIONS (a browser's preflight, which any request
-    with a token gets) is answered here, and every answer, 401s, 413s and errors too, carries the CORS
-    headers."""
+    """`handle` for a /stac path (or a file its assets link to), readable from any origin: OPTIONS (a
+    browser's preflight, which any request with a token gets) is answered here, and every answer, 401s, 413s
+    and errors too, carries the CORS headers."""
     preflight = {**CORS, "Access-Control-Allow-Methods": ", ".join([*methods, "OPTIONS"]),
                  "Access-Control-Max-Age": "600", "Vary": "Access-Control-Request-Headers"}
 
@@ -620,7 +620,9 @@ def create_app(config: dict, openapi: dict, bearer: BearerAuth | None) -> Starle
         route("/data/usage", {"GET": data_usage}),                             # the caller's own: a token
         route("/data/{ns}/{name}/{version}", {"GET": data_get}, open_reads=True),
         route("/data/{ns}/{name}/{version}", {"DELETE": data_delete}),         # the caller's own: a token
-        route("/data/{ns}/{name}/{version}/files/{path:path}", {"GET": data_file}, open_reads=True),
+        # the files a catalog asset links to: readable from any origin, as the catalog is (STAC Browser draws COGs)
+        Route(prefix + "/data/{ns}/{name}/{version}/files/{path:path}",
+              stac_route(endpoint(api, bearer, {"GET": data_file}, True), ["GET"]), methods=["GET", "OPTIONS"]),
         Route(prefix + "/data/{ns}/{name}/{version}/credentials",
               no_store(endpoint(api, bearer, {"GET": data_credentials}, False)),
               methods=["GET", "POST", "PUT", "PATCH", "DELETE"]),      # all answered (and no-store) by no_store

@@ -403,6 +403,9 @@ snapshot /ogc already reads: public data for anyone, and with a token the caller
 included, carries `Access-Control-Allow-Origin: *`, and every `/ogc/stac` route answers `OPTIONS` (the preflight a
 browser sends before any request with a token). No cookies are involved, so no credentials are allowed: a page can
 only send a token it already holds. An answer read with a token is `Cache-Control: private, no-store`.
+The files an asset links to (`/ogc/data/{ns}/{name}/{version}/files/{path}`, a 302 to a presigned GET) answer the
+same way, so STAC Browser can draw a COG; the bucket must allow the page too (hydrowf-deploy `s3-writer.sh`: the
+CORS rule `catalog-reads`).
 
 | STAC | hydrowf |
 |---|---|
