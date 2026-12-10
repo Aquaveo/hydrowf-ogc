@@ -626,6 +626,50 @@
     run: {step: run, output: ngen_run}
     cng: {step: to-cng, output: cng}
 
+# 0.5.0: to-cng 0.6.0, whose STAC Item names the chain of models the run used
+- kind: pipeline
+  id: hydrowf/ngiab-simulation
+  version: 0.5.0
+  title: Preprocess, choose the model chain, run NextGen, convert to cloud-native files
+  inputs:
+    - {name: feature, type: string}
+    - {name: start_date, type: string}
+    - {name: end_date, type: string}
+    - {name: hydrofabric, type: file, data: hydrowf/hydrofabric-gpkg}
+    - {name: hydrofabric_graph, type: file, data: hydrowf/hydrofabric-graph, optional: true,
+       description: "without it, the preprocessor builds the graph from the gpkg"}
+    - {name: configuration_name, type: string, default: ngiab_cfe_default}
+    - {name: models, type: enum, many: true, symbols: [sloth, nom, cfe, snow17, sac-sma, lstm, lstm_rust],
+       default: [sloth, nom, cfe], description: "the BMI models in the order they run"}
+  steps:
+    - name: preprocess
+      tool: {id: hydrowf/ngiab-preprocess, version: 5.0.0}
+      inputs:
+        hydrofabric: {input: hydrofabric}
+        hydrofabric_graph: {input: hydrofabric_graph}
+        feature: {input: feature}
+        start_date: {input: start_date}
+        end_date: {input: end_date}
+    - name: models
+      tool: {id: hydrowf/ngiab-models, version: 0.1.0}
+      inputs:
+        ngen_run: {step: preprocess, output: ngen_run}
+        models: {input: models}
+        start_date: {input: start_date}
+        end_date: {input: end_date}
+    - name: run
+      tool: {id: hydrowf/ngiab-run, version: 2.1.0}
+      inputs:
+        ngen_run: {step: models, output: ngen_run}
+    - name: to-cng
+      tool: {id: hydrowf/ngiab-to-cng, version: 0.6.0}
+      inputs:
+        ngen_run: {step: run, output: ngen_run}
+        configuration_name: {input: configuration_name}
+  outputs:
+    run: {step: run, output: ngen_run}
+    cng: {step: to-cng, output: cng}
+
 - kind: pipeline
   id: hydrowf/ngiab-calibration
   version: 0.2.0
@@ -932,6 +976,32 @@
   version: 0.5.0
   title: NGIAB run to cloud-native files, or to TEEHR time series for evaluation
   image: ghcr.io/aquaveo/ngiab-to-cng@sha256:de0e4f498e5d3a68093a140b8a40b401b850aaf756e998178bb45d403a2091f4   # 0.5.0
+  command: [python, /app/ngiab_to_cng.py]
+  args:
+    - "{ngen_run}"
+    - --output
+    - "{workdir}/ngen-run_cng"
+    - --run-id
+    - "{run}"
+    - --configuration-name
+    - "{configuration_name}"
+    - --format
+    - "{cng_format}"
+  inputs:
+    - {name: ngen_run, type: directory, data: hydrowf/ngen-run, path: ngen-run}
+    - {name: configuration_name, type: string, default: ngiab, pattern: '[A-Za-z0-9][A-Za-z0-9_-]*',
+       description: "TEEHR configuration name; usgs_observations and nwm30_retrospective (TEEHR's own) are refused"}
+  outputs:
+    - {name: cng, type: directory, formats: [hydrowf/ngen-cng, hydrowf/teehr-timeseries], path: ngen-run_cng}
+  cpu: 1
+  ram_mb: 2048
+
+# 0.6.0: the STAC Item names the run's chain of models (ngen:formulation, ngen:models), from its realization
+- kind: tool
+  id: hydrowf/ngiab-to-cng
+  version: 0.6.0
+  title: NGIAB run to cloud-native files, or to TEEHR time series for evaluation
+  image: ghcr.io/aquaveo/ngiab-to-cng@sha256:a9bb41da04f0e64ad0266cab9fd50a0ade1deec511d48250dd68c57f896f207d   # 0.6.0
   command: [python, /app/ngiab_to_cng.py]
   args:
     - "{ngen_run}"
