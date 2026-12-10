@@ -204,13 +204,13 @@ def test_an_unreachable_registry_lists_nothing_instead_of_failing(client, fake):
 
 def test_only_public_entries_are_used_whatever_the_registry_answers():
     private_tool = {**body("hydrowf/ngiab-run", "9.0.0"), "visibility": "owner"}
-    uses_it = body(SIM_ID, "0.4.0")
+    uses_it = body(SIM_ID, "9.4.0")                  # versions the shipped registry won't reach
     uses_it["steps"] = [{**st, "tool": {"id": "hydrowf/ngiab-run", "version": "9.0.0"}}
                         if st["tool"]["id"] == "hydrowf/ngiab-run" else st for st in uses_it["steps"]]
-    private_pipeline = {**body(SIM_ID, "0.5.0"), "visibility": "group"}
+    private_pipeline = {**body(SIM_ID, "9.5.0"), "visibility": "group"}
     snapshot = remote(FakeRegistry(SHIPPED + [private_tool, uses_it, private_pipeline])).snapshot()
     assert ("hydrowf/ngiab-run", "9.0.0") not in {(x.id, x.version) for x in snapshot.entries}
-    assert f"{SIM}@0.4.0" not in snapshot.processes and f"{SIM}@0.5.0" not in snapshot.processes
+    assert f"{SIM}@9.4.0" not in snapshot.processes and f"{SIM}@9.5.0" not in snapshot.processes
 
 
 @pytest.mark.parametrize("answer", [{"detail": "oops"}, "text", None])

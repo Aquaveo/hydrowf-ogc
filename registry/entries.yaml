@@ -233,6 +233,49 @@
 
 # From hydrowf-tools nextgen/ngiab-run/ngiab-run.cwl. No command: the image's ENTRYPOINT
 # (/ngen/HelloNGEN.sh) takes <run dir> auto <procs> local.
+
+# Rebuild a preprocessed run folder's realization and model configs for another chain of BMI models, so one
+# preprocess can feed several chains. The preprocessor's CLI with -r only: its realization step needs only the
+# run folder (plus model parameters from public S3). --vpu skips the upstream-catchment count, which would read
+# the CONUS hydrofabric; with -r alone --vpu has no other effect (checked against ngiab_data_preprocess 5.0.0).
+# A combination the preprocessor warns about (validate_models) still runs: the warning is in the step's log.
+- kind: tool
+  id: hydrowf/ngiab-models
+  version: 0.1.0
+  title: NextGen model chain (rebuild the realization)
+  image: ghcr.io/aquaveo/ngiab-preprocess@sha256:6a39edcb49f5bac72936b56b1dc3fa158caea0c08e09ec7b73b80b6c726e4f81   # 5.0.0
+  command: [cli]
+  env: {HOME: "{workdir}"}
+  files: {.ngiab/hydrofabric/v2.2/no_update: ""}       # the preprocessor keeps its settings under ~/.ngiab
+  network: true                                         # model parameters come from public S3
+  args:
+    - --output_root
+    - "{workdir}"
+    - --vpu
+    - "01"
+    - -o
+    - "{workdir}/{run_name}"
+    - -r
+    - --models
+    - "{models}"
+    - --start_date
+    - "{start_date}"
+    - --end_date
+    - "{end_date}"
+  inputs:
+    - {name: ngen_run, type: directory, data: hydrowf/ngen-run, path: "{run_name}"}
+    # the chains that ran end to end on the pinned ngiab-run image (summa needs the CONUS hydrofabric; casam
+    # has no library in the image)
+    - {name: models, type: enum, many: true, symbols: [sloth, nom, cfe, snow17, sac-sma, lstm, lstm_rust],
+       description: "the models in the order they run, e.g. sloth nom cfe, snow17 nom sac-sma, or lstm"}
+    - {name: start_date, type: string, pattern: '[0-9]{4}-[0-9]{2}-[0-9]{2}( [0-9]{2}:[0-9]{2})?',
+       description: "the run folder's start; its forcings must cover it"}
+    - {name: end_date, type: string, pattern: '[0-9]{4}-[0-9]{2}-[0-9]{2}( [0-9]{2}:[0-9]{2})?'}
+    - {name: run_name, type: string, default: ngen-run}
+  outputs:
+    - {name: ngen_run, type: directory, data: hydrowf/ngen-run, path: "{run_name}"}   # same folder
+  cpu: 1
+  ram_mb: 2048
 - kind: tool
   id: hydrowf/ngiab-run
   version: 2.1.0
@@ -529,6 +572,51 @@
       tool: {id: hydrowf/ngiab-run, version: 2.1.0}
       inputs:
         ngen_run: {step: preprocess, output: ngen_run}
+    - name: to-cng
+      tool: {id: hydrowf/ngiab-to-cng, version: 0.5.0}
+      inputs:
+        ngen_run: {step: run, output: ngen_run}
+        configuration_name: {input: configuration_name}
+  outputs:
+    run: {step: run, output: ngen_run}
+    cng: {step: to-cng, output: cng}
+
+
+# 0.4.0: a models step between preprocess and run picks the chain of BMI models (default: today's sloth nom cfe)
+- kind: pipeline
+  id: hydrowf/ngiab-simulation
+  version: 0.4.0
+  title: Preprocess, choose the model chain, run NextGen, convert to cloud-native files
+  inputs:
+    - {name: feature, type: string}
+    - {name: start_date, type: string}
+    - {name: end_date, type: string}
+    - {name: hydrofabric, type: file, data: hydrowf/hydrofabric-gpkg}
+    - {name: hydrofabric_graph, type: file, data: hydrowf/hydrofabric-graph, optional: true,
+       description: "without it, the preprocessor builds the graph from the gpkg"}
+    - {name: configuration_name, type: string, default: ngiab_cfe_default}
+    - {name: models, type: enum, many: true, symbols: [sloth, nom, cfe, snow17, sac-sma, lstm, lstm_rust],
+       default: [sloth, nom, cfe], description: "the BMI models in the order they run"}
+  steps:
+    - name: preprocess
+      tool: {id: hydrowf/ngiab-preprocess, version: 5.0.0}
+      inputs:
+        hydrofabric: {input: hydrofabric}
+        hydrofabric_graph: {input: hydrofabric_graph}
+        feature: {input: feature}
+        start_date: {input: start_date}
+        end_date: {input: end_date}
+    - name: models
+      tool: {id: hydrowf/ngiab-models, version: 0.1.0}
+      inputs:
+        ngen_run: {step: preprocess, output: ngen_run}
+        models: {input: models}
+        start_date: {input: start_date}
+        end_date: {input: end_date}
+    - name: run
+      tool: {id: hydrowf/ngiab-run, version: 2.1.0}
+      inputs:
+        ngen_run: {step: models, output: ngen_run}
     - name: to-cng
       tool: {id: hydrowf/ngiab-to-cng, version: 0.5.0}
       inputs:
