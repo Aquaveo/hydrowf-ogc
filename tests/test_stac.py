@@ -107,6 +107,31 @@ def test_with_no_period_and_no_finish_time_the_creation_time_is_used():
     assert item_of(V01, finished_at=None)["properties"]["datetime"] == "2026-11-15T00:40:01Z"
 
 
+def test_a_tools_own_properties_are_copied_into_the_item():
+    """manifest 0.6 (ngiab-to-cng 0.6.0): the chain of models the run used, as its realization names them."""
+    v06 = {**copy.deepcopy(V02), "manifest_version": "0.6",
+           "properties": {"ngen:models": ["SNOW17", "NoahOWP", "bmi_fortran_sac"], "ngen:formulation": "bmi_multi"}}
+    props = item_of(v06)["properties"]
+    assert props["ngen:models"] == ["SNOW17", "NoahOWP", "bmi_fortran_sac"] and props["ngen:formulation"] == "bmi_multi"
+    assert props["hydrowf:tool"] == "ngiab-to-cng@0.1.0"
+
+
+JSON_MANIFEST = ('{"manifest_version": "0.6", "outputs": [{"path": "a.csv", "format": "csv"}], '
+                 '"properties": {"x:y": %s}}')
+
+
+@pytest.mark.parametrize("value", ["NaN", "Infinity", "-Infinity", "1" + "0" * 5000])
+def test_a_property_no_json_response_can_send_exactly_is_refused(value):
+    """Read as the manifest is (model_validate_json): JSON's NaN and Infinity parse; a response can't carry them."""
+    with pytest.raises(ValidationError):
+        stac.Manifest.model_validate_json(JSON_MANIFEST % value)
+
+
+@pytest.mark.parametrize("value, kind", [("true", bool), ("1", int), ("1.5", float), ('"1"', str), ('["a"]', list)])
+def test_a_propertys_json_type_is_kept(value, kind):
+    assert type(stac.Manifest.model_validate_json(JSON_MANIFEST % value).properties["x:y"]) is kind
+
+
 def with_output(path):
     return {**V01, "outputs": [{"path": path, "format": "other"}]}
 
@@ -129,9 +154,16 @@ def with_output(path):
     {**V01, "inputs": [{"path": "x", "sha256": "not-a-hash"}]},
     {**V01, "outputs": [{"path": f"f{n}.csv", "format": "csv"} for n in range(stac.MAX_ASSETS + 1)]},
     {k: v for k, v in V01.items() if k != "outputs"},
+    {**V01, "properties": {"hydrowf:owner": "someone-else"}},
+    {**V01, "properties": {"models": ["CFE"]}},
+    {**V01, "properties": {"ngen:models": [{"nested": 1}]}},
+    {**V01, "properties": {"ngen:models": ["x"] * 33}},
+    {**V01, "properties": {"ngen:title": "x" * 201}},
+    {**V01, "properties": {f"ngen:p{n}": 1 for n in range(stac.MAX_PROPERTIES + 1)}},
 ], ids=["dotdot", "dotdot-inside", "absolute", "empty-part", "trailing-slash", "space", "argo-template",
         "bbox-range", "bbox-antimeridian", "bbox-south-north", "half-period", "period-backwards", "naive-times",
-        "duplicate-path", "bad-sha", "too-many-outputs", "no-outputs"])
+        "duplicate-path", "bad-sha", "too-many-outputs", "no-outputs", "property-platforms", "property-no-prefix",
+        "property-nested", "property-long-list", "property-long-text", "too-many-properties"])
 def test_a_manifest_that_breaks_the_contract_is_refused(bad):
     with pytest.raises(ValidationError):
         stac.Manifest.model_validate(bad)

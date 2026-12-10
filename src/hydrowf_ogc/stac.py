@@ -14,6 +14,7 @@ The manifest, as far as Items read it (anything else in it is the tool's own and
       "bbox": [-71.3, 44.9, -70.9, 45.2],                           # optional: WGS84 lon/lat, west <= east
       "start_datetime": "...", "end_datetime": "...",               # optional, both or neither
       "inputs": [{"path": "config/realization.json", "sha256": "..."}],
+      "properties": {"ngen:models": ["SNOW17", "NoahOWP", "bmi_fortran_sac"]},   # optional, manifest 0.6
       "outputs": [{"path": "timeseries/catchment.parquet", "format": "parquet",
                    "schema": "teehr.secondary_timeseries@0.8.0"}, ...]
     }
@@ -22,6 +23,9 @@ Each output is an asset, keyed by its path below the directory. A path is a plai
 characters an input key may use, no empty, `.` or `..` part), so an asset stays inside the directory
 and its s3 address can be another pipeline's input. A manifest that breaks any of this gives no Item.
 
+`properties` are the tool's own Item properties, copied as they are: each key namespaced (`prefix:name`,
+never `hydrowf:`, which is the platform's), each value a string, number, boolean or list of strings.
+
 Without bbox the Item's geometry is null (valid STAC, but it can't be found by area); without a period
 its datetime is the job's finish time.
 """
@@ -29,10 +33,11 @@ from __future__ import annotations
 
 import mimetypes
 from datetime import datetime, timezone
-from typing import Annotated, Any, Optional
+from typing import Annotated, Any, Optional, Union
 
 from botocore.exceptions import ClientError
-from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import (AfterValidator, AwareDatetime, BaseModel, ConfigDict, Field, FiniteFloat, ValidationError,
+                      model_validator)
 
 from hydrowf_ogc.downloads import Presigner, clean_key
 
@@ -92,6 +97,13 @@ class Output(Lenient):
         return self.role if self.role in ASSET_ROLES else "data"
 
 
+PROPERTY_KEY = r"^[a-z][a-z0-9_-]{0,31}:[A-Za-z][A-Za-z0-9_-]{0,63}$"
+MAX_PROPERTIES = 16
+PropertyText = Annotated[str, Field(max_length=200)]
+# FiniteFloat: JSON's NaN and Infinity parse, but no JSON response can send them (nor an int too long to be one)
+PropertyValue = Union[bool, int, FiniteFloat, PropertyText, Annotated[list[PropertyText], Field(max_length=32)]]
+
+
 class Manifest(Lenient):
     manifest_version: Annotated[str, Field(max_length=16)]
     tool: Optional[Tool] = None
@@ -102,6 +114,8 @@ class Manifest(Lenient):
     end_datetime: Optional[AwareDatetime] = None
     inputs: Annotated[list[Input], Field(max_length=MAX_ASSETS)] = []
     outputs: Annotated[list[Output], Field(max_length=MAX_ASSETS)]
+    properties: Annotated[dict[Annotated[str, Field(pattern=PROPERTY_KEY)], PropertyValue],
+                          Field(max_length=MAX_PROPERTIES)] = {}
 
     @model_validator(mode="after")
     def check_space_and_time(self) -> Manifest:
@@ -113,6 +127,8 @@ class Manifest(Lenient):
             raise ValueError("start_datetime and end_datetime come together")
         if self.start_datetime and self.end_datetime and self.start_datetime > self.end_datetime:
             raise ValueError("start_datetime is after end_datetime")
+        if any(key.startswith("hydrowf:") for key in self.properties):    # who owns or made it is the platform's
+            raise ValueError("a tool's own properties can't be hydrowf: ones")
         paths = [o.path for o in self.outputs]
         if len(set(paths)) != len(paths):
             raise ValueError("an output path is listed twice")
@@ -216,6 +232,7 @@ def item(*, job_id: str, output: str, s3_url: str, data: str, manifest: Manifest
         properties["datetime"] = utc_text(when)
     if manifest.created_at:
         properties["created"] = utc_text(manifest.created_at)
+    properties.update(manifest.properties)
     properties.update({"hydrowf:job": job_id, "hydrowf:output": output, "hydrowf:data": data})
     if manifest.tool:
         properties["hydrowf:tool"] = f"{manifest.tool.name}@{manifest.tool.version}"
