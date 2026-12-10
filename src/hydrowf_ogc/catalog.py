@@ -70,6 +70,7 @@ class Contents:
     end: datetime | None = None
     bbox: tuple[float, float, float, float] | None = None
     outputs: tuple[tuple[str, str, str | None, str], ...] = ()      # path, format, schema, asset role
+    properties: tuple[tuple[str, Any], ...] = ()      # the tool's own (stac.Manifest.properties), a list as a tuple
     manifest_path: str | None = None
     files: tuple[str, ...] = ()
     truncated: bool = False
@@ -84,6 +85,8 @@ def from_manifest(manifest: Manifest, manifest_path: str, folder: str) -> Conten
     outputs = tuple((o.path, o.format, o.schema_, o.asset_role) for o in manifest.outputs)
     return Contents(start=manifest.start_datetime, end=manifest.end_datetime, bbox=manifest.bbox,
                     outputs=outputs[:MAX_ITEM_FILES], truncated=len(outputs) > MAX_ITEM_FILES,
+                    properties=tuple((key, tuple(v) if isinstance(v, list) else v)
+                                     for key, v in manifest.properties.items()),
                     manifest_path=manifest_path, folder=folder)
 
 
@@ -169,12 +172,13 @@ def item(entry: DataSource, contents: Contents, base: str, bucket: str) -> dict 
         return None
     start, end = when
     root, collection = f"{base}/stac", ogc_id(entry.type.id)
-    properties: dict[str, Any] = {
+    properties: dict[str, Any] = {k: list(v) if isinstance(v, tuple) else v for k, v in contents.properties}
+    properties.update({                                 # the tool's first: the platform's always win
         "title": entry.title, "datetime": utc_text(start) if start == end else None,
         "start_datetime": utc_text(start), "end_datetime": utc_text(end),
         "hydrowf:owner": entry.owner, "hydrowf:type": f"{entry.type.id}@{entry.type.version}",
         "hydrowf:hosted": entry.location is not None,
-    }
+    })
     if entry.description:
         properties["description"] = entry.description
     if entry.produced_by is not None:
