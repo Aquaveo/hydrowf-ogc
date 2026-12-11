@@ -1,0 +1,68 @@
+{
+    "global": {
+        "formulations": [
+            {
+                "name": "bmi_multi",
+                "params": {
+                    "name": "bmi_multi",
+                    "model_type_name": "bmi_multi",
+                    "main_output_variable": "tci",
+                    "forcing_file": "",
+                    "init_config": "",
+                    "allow_exceed_end_time": true,
+                    "modules": [
+                        {
+                            "name": "bmi_fortran",
+                            "params": {
+                                "name": "bmi_fortran",
+                                "model_type_name": "SNOW17",
+                                "library_file": "/dmod/shared_libs/libsnow17bmi.so",
+                                "forcing_file": "",
+                                "init_config": "./config/cat_config/SNOW17/{{id}}.input",
+                                "allow_exceed_end_time": true,
+                                "main_output_variable": "raim",
+                                "variables_names_map": {
+                                    "precip": "atmosphere_water__liquid_equivalent_precipitation_rate",
+                                    "tair": "land_surface_air__temperature"
+                                },
+                                "uses_forcing_file": false
+                            }
+                        },
+                        {
+                            "name": "bmi_fortran",
+                            "params": {
+                                "model_type_name": "bmi_fortran_sac",
+                                "library_file": "/dmod/shared_libs/libsacbmi.so",
+                                "forcing_file": "",
+                                "init_config": "./config/cat_config/SAC-SMA/{{id}}.input",
+                                "allow_exceed_end_time": true,
+                                "main_output_variable": "tci",
+                                "variables_names_map": {
+                                    "precip": "raim",
+                                    "tair": "land_surface_air__temperature",
+                                    "pet": "sloth_pet"
+                                },
+                                "uses_forcing_file": false
+                            }
+                        }
+                    ],
+                    "uses_forcing_file": false
+                }
+            }
+        ],
+        "forcing": {
+            "path": "./forcings/forcings.nc",
+            "provider": "NetCDF",
+            "enable_cache": false
+        }
+    },
+    "time": {
+        "start_time": "2017-10-01 00:00:00",
+        "end_time": "2018-05-01 00:00:00",
+        "output_interval": 3600
+    },
+    "output_root": "./outputs/ngen",
+    "routing": {
+        "t_route_config_file_with_path": "./config/troute.yaml"
+    }
+}
