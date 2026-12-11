@@ -182,7 +182,10 @@ def item(entry: DataSource, contents: Contents, base: str, bucket: str) -> dict 
     if entry.description:
         properties["description"] = entry.description
     if entry.produced_by is not None:
-        properties["hydrowf:produced_by"] = entry.produced_by.model_dump(mode="json", exclude_none=True)
+        properties["hydrowf:produced_by"] = entry.produced_by.model_dump(mode="json", exclude_none=True,
+                                                                         exclude={"configs"})
+        if entry.produced_by.configs:                   # flat (once), to find what was made with a config
+            properties["hydrowf:configs"] = [f"{c.id}@{c.version}" for c in entry.produced_by.configs]
     if contents.truncated:
         properties["hydrowf:files_truncated"] = True
     found: dict[str, Any] = {

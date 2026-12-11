@@ -79,6 +79,17 @@ def test_a_kept_output_is_published_with_its_type_location_and_producer_from_the
     assert (entry["id"], entry["visibility"]) == ("alice/my-run", "public") and stored["owner"] == ME
 
 
+def test_a_kept_output_names_the_configs_its_job_used():
+    run = dataclasses.replace(DONE, configs={"run/realization": "alice/cfe-lstm@0.2.0",
+                                             "calibrate/realization": "alice/cfe-lstm@0.2.0",
+                                             "to-cng/settings": "alice/cng@1.0.0",
+                                             "x/edited": "alice/no-version"})            # not render's: left out
+    m = publishing(run=run)
+    m.publish_output(JOB, "run", "ngen_run", NAMED)
+    assert m.publisher.sent[0][0]["produced_by"]["configs"] == [{"id": "alice/cfe-lstm", "version": "0.2.0"},
+                                                                {"id": "alice/cng", "version": "1.0.0"}]
+
+
 def test_a_kept_intermediate_output_is_published_too():
     m = publishing(run=RunStatus(JOB, "Succeeded", pipeline="hydrowf/ngiab-simulation", labels=LABELS,
                                  keep=["preprocess/ngen_run"], step_formats=DONE.step_formats))

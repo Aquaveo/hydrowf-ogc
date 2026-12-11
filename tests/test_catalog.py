@@ -196,6 +196,24 @@ def test_a_hosted_items_assets_come_from_its_manifest(client):
     assert assets["preview/basin.tif"]["roles"] == ["overview"] and assets["basin.gpkg"]["roles"] == ["data"]
 
 
+def test_an_item_made_with_configs_names_them_and_one_without_doesnt():
+    from datetime import datetime, timezone
+
+    from hydrowf_core.models.entries import DataSource
+    from hydrowf_ogc.catalog import Contents, item
+    produced = {"job": "job-1", "pipeline": {"id": "hydrowf/ngiab-realization-run", "version": "0.2.0"},
+                "step": "to-cng", "output": "cng"}
+    kept = {"kind": "data", "id": "alice/lstm-run", "version": "1.0.0", "title": "LSTM run", "owner": ME,
+            "type": {"id": "hydrowf/ngen-cng", "version": "2.0.0"}, "location": f"users/{ME}/runs/job-1/to-cng/cng/"}
+    when = Contents(start=datetime(2017, 10, 1, tzinfo=timezone.utc), end=datetime(2018, 5, 31, tzinfo=timezone.utc))
+    used = {**produced, "configs": [{"id": "alice/my-lstm", "version": "0.1.0"}]}
+    found = item(DataSource.model_validate({**kept, "produced_by": used}), when, URL, "my-bucket")
+    assert found["properties"]["hydrowf:configs"] == ["alice/my-lstm@0.1.0"]
+    assert "configs" not in found["properties"]["hydrowf:produced_by"]          # said once, flat
+    found = item(DataSource.model_validate({**kept, "produced_by": produced}), when, URL, "my-bucket")
+    assert "hydrowf:configs" not in found["properties"]
+
+
 def test_a_public_entries_item_link_in_data_answers_with_its_item(client):
     [entry] = [d for d in client.get("/ogc/data").json()["data"] if d["id"] == "hydrowf/conus-region"]
     [link] = [link for link in entry["links"] if link["rel"] == "item"]
