@@ -1823,3 +1823,433 @@
     cng:
       step: to-cng
       output: cng
+
+# ---- Per-catchment formulations (ngen-realization 2.0.0): a config may run other models in some catchments.
+# Such a config is tied to its basin: ngiab-run 2.3.0 refuses catchment ids its run folder doesn't have.
+- kind: schema
+  id: hydrowf/ngen-realization
+  version: 2.0.0
+  title: 'NextGen realization (portable: no per-run keys; catchments may have their own formulations)'
+  json_schema:
+    $schema: https://json-schema.org/draft/2020-12/schema
+    title: 'NextGen realization (portable: no per-run keys; catchments may have their own formulations)'
+    description: 'ngen''s realization file without time, global.forcing, output_root and routing: ngiab-run adds
+      them for the run folder it gets. A config with catchments is tied to the basin those catchments are in.'
+    type: object
+    required:
+    - global
+    properties:
+      global:
+        type: object
+        required:
+        - formulations
+        properties:
+          formulations:
+            type: array
+            minItems: 1
+            items:
+              $ref: '#/$defs/formulation'
+          forcing:
+            const: 'leave it out: ngiab-run takes it from the run folder'
+            not:
+              const: 'leave it out: ngiab-run takes it from the run folder'
+        additionalProperties: false
+      time:
+        const: 'leave it out: ngiab-run takes it from the run folder'
+        not:
+          const: 'leave it out: ngiab-run takes it from the run folder'
+      output_root:
+        const: 'leave it out: ngiab-run takes it from the run folder'
+        not:
+          const: 'leave it out: ngiab-run takes it from the run folder'
+      routing:
+        const: 'leave it out: ngiab-run takes it from the run folder'
+        not:
+          const: 'leave it out: ngiab-run takes it from the run folder'
+      catchments:
+        type: object
+        maxProperties: 500
+        propertyNames:
+          pattern: ^cat-[0-9]{1,10}$
+        additionalProperties:
+          type: object
+          required:
+          - formulations
+          properties:
+            formulations:
+              type: array
+              minItems: 1
+              items:
+                $ref: '#/$defs/formulation'
+            forcing:
+              const: 'leave it out: ngiab-run takes the forcing from the run folder'
+              not:
+                const: 'leave it out: ngiab-run takes the forcing from the run folder'
+          additionalProperties: false
+    additionalProperties: false
+    $defs:
+      formulation:
+        $ref: '#/$defs/component'
+        properties:
+          name:
+            enum:
+            - bmi_multi
+            - bmi_c
+            - bmi_c++
+            - bmi_fortran
+            - bmi_python
+        if:
+          properties:
+            name:
+              const: bmi_multi
+        then:
+          properties:
+            params:
+              required:
+              - modules
+              properties:
+                modules:
+                  type: array
+                  minItems: 1
+                  items:
+                    $ref: '#/$defs/module'
+      module:
+        $ref: '#/$defs/component'
+        properties:
+          name:
+            enum:
+            - bmi_c
+            - bmi_c++
+            - bmi_fortran
+            - bmi_python
+      component:
+        type: object
+        required:
+        - name
+        - params
+        properties:
+          params:
+            $ref: '#/$defs/params'
+        allOf:
+        - if:
+            properties:
+              name:
+                enum:
+                - bmi_c
+                - bmi_c++
+                - bmi_fortran
+          then:
+            properties:
+              params:
+                required:
+                - library_file
+        - if:
+            properties:
+              name:
+                const: bmi_python
+          then:
+            properties:
+              params:
+                required:
+                - python_type
+      params:
+        type: object
+        required:
+        - model_type_name
+        - main_output_variable
+        - init_config
+        properties:
+          model_type_name:
+            type: string
+            minLength: 1
+          main_output_variable:
+            type: string
+            minLength: 1
+          init_config:
+            type: string
+          library_file:
+            type: string
+            minLength: 1
+          python_type:
+            type: string
+            minLength: 1
+          registration_function:
+            type: string
+          allow_exceed_end_time:
+            type: boolean
+          fixed_time_step:
+            type: boolean
+          uses_forcing_file:
+            const: false
+          forcing_file:
+            const: ''
+          variables_names_map:
+            type: object
+            additionalProperties:
+              type: string
+          model_params:
+            type: object
+- kind: tool
+  id: hydrowf/ngiab-run
+  version: 2.3.0
+  title: NextGen run (NGIAB)
+  image: awiciroh/ciroh-ngen-image@sha256:d5ee1a6c15c025f9be2f9ce140dd9cdc2e933bc30f531a41f180d45b15c8ab17
+  command:
+  - python3
+  args:
+  - '{workdir}/.hydrowf/ngiab_run.py'
+  - when: realization
+    args:
+    - --realization
+    - '{realization}'
+  - '{ngen_run}'
+  - auto
+  - '{cpu}'
+  - local
+  files:
+    .hydrowf/ngiab_run.py: |
+      """ngiab-run: with --realization, write the run's realization from a config (hydrowf/ngen-realization 1.0.0 or
+      2.0.0) and check it; then run NGIAB's HelloNGEN.sh as before. The config holds the model setup (global.formulations,
+      and with 2.0.0 catchments' own formulations); time, global.forcing, output_root and routing come from the run
+      folder's own realization, which matches its forcings."""
+      import glob
+      import json
+      import os
+      import sqlite3
+      import sys
+      from contextlib import closing
+      from pathlib import Path
+
+      ID = "{" "{id}" "}"        # ngen's catchment placeholder, never written whole here: Argo would fill it
+
+
+      def fail(message):
+          sys.exit(f"ngiab-run: {message}")
+
+
+      def the_one(run_dir, pattern, what):
+          found = glob.glob(os.path.join(run_dir, "config", pattern))
+          if len(found) != 1:
+              fail(f"config/ should hold one {what} ({pattern}), not {len(found)}")
+          return found[0]
+
+
+      def modules(formulations):
+          """The formulations and a bmi_multi's modules (the schema allows no deeper nesting)."""
+          for formulation in formulations:
+              yield formulation
+              yield from formulation["params"].get("modules", [])
+
+
+      def library_readable(path):
+          """As ngen's AbstractCLibBmiAdapter on Linux: the path, else .so <-> .dylib, else the path + .so."""
+          base, ext = os.path.splitext(path)
+          other = {".so": base + ".dylib", ".dylib": base + ".so"}.get(ext, path + ".so")
+          return os.access(path, os.R_OK) or os.access(other, os.R_OK)
+
+
+      def catchments(run_dir):
+          gpkg = the_one(run_dir, "*.gpkg", "hydrofabric")
+          try:
+              with closing(sqlite3.connect(Path(gpkg).resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                  return [row[0] for row in db.execute("SELECT divide_id FROM divides")]
+          except sqlite3.Error as err:
+              fail(f"can't read the catchments from {os.path.basename(gpkg)}: {err}")
+
+
+      def formulation_problems(formulations, run_dir, ids, where=""):
+          """What would stop `formulations` running; ids() gives the catchments they run in (read only if needed)."""
+          found = []
+          for formulation in modules(formulations):
+              params, name = formulation["params"], formulation["name"]
+              what = f"{where}{name} {params.get('model_type_name', '')}".strip()
+              library = params.get("library_file")
+              if library and not library_readable(os.path.join(run_dir, library)):      # ngen runs in the run folder
+                  found.append(f"{what}: library_file {library} doesn't exist in this image")
+              pattern = params.get("init_config", "")
+              if ID in pattern:
+                  some = ids()
+                  missing = [i for i in some if not os.path.isfile(os.path.join(run_dir, pattern.replace(ID, i)))]
+                  if missing:
+                      found.append(f"{what}: init_config {pattern} has no file for {len(missing)} of {len(some)} "
+                                   f"catchments, e.g. {pattern.replace(ID, missing[0])}")
+              elif pattern and not os.path.exists(os.path.join(run_dir, pattern)):     # exists: SLoTH's is /dev/null
+                  found.append(f"{what}: init_config {pattern} doesn't exist")
+              if name == "bmi_multi":
+                  outputs = [m["params"].get("main_output_variable") for m in params["modules"]]
+                  if params.get("main_output_variable") not in outputs:
+                      found.append(f"{where}bmi_multi: main_output_variable {params.get('main_output_variable')} isn't "
+                                   f"one of its modules' ({', '.join(map(str, outputs))})")
+          return found
+
+
+      def problems(realization, run_dir):
+          """What would stop the realization running here. ngen runs a catchment's own formulation (catchments) where
+          there is one and the global one everywhere else, so each is checked for the catchments it runs in."""
+          overrides = realization.get("catchments") or {}
+          every = catchments(run_dir) if overrides else None
+          found = []
+          if overrides:
+              known = set(every)
+              unknown = [c for c in overrides if c not in known]
+              if unknown:
+                  more = f" and {len(unknown) - 10} more" if len(unknown) > 10 else ""
+                  some = ", ".join(every[:5]) + (", ..." if len(every) > 5 else "")
+                  them = "catchment {} isn't" if len(unknown) == 1 else "catchments {} aren't"
+                  found.append(f"{them.format(', '.join(unknown[:10]) + more)} in this run's hydrofabric (its "
+                               f"{len(every)}: {some}); the config was made for another basin")
+              overrides = {c: o for c, o in overrides.items() if c in known}
+
+          def everywhere_else():
+              nonlocal every
+              every = catchments(run_dir) if every is None else every
+              return [i for i in every if i not in overrides]
+
+          found += formulation_problems(realization["global"]["formulations"], run_dir, everywhere_else)
+          for catchment, override in overrides.items():
+              found += formulation_problems(override["formulations"], run_dir, lambda c=catchment: [c], f"{catchment}: ")
+          return found
+
+
+      def read_json(path, what):
+          try:
+              with open(path) as f:
+                  return json.load(f)
+          except (OSError, ValueError) as err:
+              fail(f"can't read {what}: {err}")
+
+
+      def write_realization(run_dir, config_path):
+          target = the_one(run_dir, "*realization*.json", "realization")      # the one HelloNGEN.sh runs
+          name = os.path.relpath(target, run_dir)
+          folder = read_json(target, name)
+          missing = [key for key in ("time", "output_root") if key not in folder]
+          if not isinstance(folder.get("global"), dict) or "forcing" not in folder["global"]:
+              missing.append("global.forcing")
+          if missing:
+              fail(f"{name} has no {', '.join(missing)} to run the config with")
+          config = read_json(config_path, "the config")
+          realization = {"global": {**config["global"], "forcing": folder["global"]["forcing"]},
+                         **{key: folder[key] for key in ("time", "output_root", "routing") if key in folder},
+                         **({"catchments": {c: {**o, "forcing": folder["global"]["forcing"]}     # ngen wants one each
+                                            for c, o in config["catchments"].items()}} if config.get("catchments") else {})}
+          found = problems(realization, run_dir)
+          if found:
+              fail("the realization can't run here:\n  " + "\n  ".join(found))
+          with open(target, "w") as f:
+              json.dump(realization, f, indent=2)
+          print(f"ngiab-run: wrote {name} from the config", flush=True)        # flushed: exec drops Python's buffers
+
+
+      if __name__ == "__main__":
+          args = sys.argv[1:]
+          if args[:1] == ["--realization"]:
+              write_realization(args[2], args[1])
+              args = args[2:]
+          os.execv("/ngen/HelloNGEN.sh", ["/ngen/HelloNGEN.sh", *args])
+  inputs:
+  - name: ngen_run
+    type: directory
+    data: hydrowf/ngen-run
+    path: ngen-run
+  - name: realization
+    type: config
+    schemas:
+    - id: hydrowf/ngen-realization
+      version: 1.0.0
+    - id: hydrowf/ngen-realization
+      version: 2.0.0
+    optional: true
+    description: the model setup (an ngen realization without time, forcing, output_root or routing; 2.0.0 may give
+      catchments their own formulations); without it, the run folder's own realization runs
+  outputs:
+  - name: ngen_run
+    type: directory
+    data: hydrowf/ngen-run
+    path: ngen-run
+  cpu: 4
+  ram_mb: 4096
+- kind: tool
+  id: hydrowf/ngiab-to-cng
+  version: 0.7.0
+  title: NGIAB run to cloud-native files, or to TEEHR time series for evaluation
+  image: ghcr.io/aquaveo/ngiab-to-cng@sha256:92ace6615cc168a555e0d65cc0619d8101d0a0552e21094b38c748969626783d
+  command:
+  - python
+  - /app/ngiab_to_cng.py
+  args:
+  - '{ngen_run}'
+  - --output
+  - '{workdir}/ngen-run_cng'
+  - --run-id
+  - '{run}'
+  - --configuration-name
+  - '{configuration_name}'
+  - --format
+  - '{cng_format}'
+  inputs:
+  - name: ngen_run
+    type: directory
+    data: hydrowf/ngen-run
+    path: ngen-run
+  - name: configuration_name
+    type: string
+    default: ngiab
+    pattern: '[A-Za-z0-9][A-Za-z0-9_-]*'
+    description: TEEHR configuration name; usgs_observations and nwm30_retrospective (TEEHR's own) are refused
+  outputs:
+  - name: cng
+    type: directory
+    formats:
+    - hydrowf/ngen-cng
+    - hydrowf/teehr-timeseries
+    path: ngen-run_cng
+  cpu: 1
+  ram_mb: 2048
+- kind: pipeline
+  id: hydrowf/ngiab-realization-run
+  version: 0.2.0
+  title: Run NextGen on a saved run folder with a realization config, convert to cloud-native files
+  inputs:
+  - name: ngen_run
+    type: directory
+    data: hydrowf/ngen-run
+    description: 'a preprocessed run folder: its forcings, catchment files and dates are used as they are'
+  - name: realization
+    type: config
+    schemas:
+    - id: hydrowf/ngen-realization
+      version: 1.0.0
+    - id: hydrowf/ngen-realization
+      version: 2.0.0
+    description: the model setup; its init_config files must be in the run folder
+  - name: configuration_name
+    type: string
+    default: ngiab
+  steps:
+  - name: run
+    tool:
+      id: hydrowf/ngiab-run
+      version: 2.3.0
+    inputs:
+      ngen_run:
+        input: ngen_run
+      realization:
+        input: realization
+  - name: to-cng
+    tool:
+      id: hydrowf/ngiab-to-cng
+      version: 0.7.0
+    inputs:
+      ngen_run:
+        step: run
+        output: ngen_run
+      configuration_name:
+        input: configuration_name
+  outputs:
+    run:
+      step: run
+      output: ngen_run
+    cng:
+      step: to-cng
+      output: cng
