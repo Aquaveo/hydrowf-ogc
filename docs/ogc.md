@@ -416,7 +416,8 @@ CORS rule `catalog-reads`).
 
 Item properties: `title`, `description`, `start_datetime`/`end_datetime` (and `datetime` when they are one
 instant), `hydrowf:owner`, `hydrowf:type` (the datatype id@version), `hydrowf:hosted`, `hydrowf:produced_by` for a
-kept output. Data without a time (private data may have none; public data published before hydrowf-registry asked
+kept output (without its `configs`), and `hydrowf:configs` (id@version each) when its run used configs: every
+config of the run, in steps run or reused, not only those before the output. Data without a time (private data may have none; public data published before hydrowf-registry asked
 for one) and Iceberg tables are not Items; they stay in `/ogc/data`.
 
 Search (`GET` with query parameters, or `POST` with a JSON body): `bbox` (`west,south,east,north` WGS84, or 3D

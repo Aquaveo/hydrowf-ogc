@@ -71,8 +71,8 @@ from hydrowf_core.adapters.argo import (FILE_TYPES, MAX_KEEP_DAYS, BadInputs, In
                                         latest_datatypes, output_formats, render, step_keys)
 from hydrowf_core.adapters.argo_runtime import ArgoRuntime, RunStatus
 from hydrowf_core.models import Pipeline
-from hydrowf_core.models.entries import (DataInput, DataSource, DataType, Entry, EntryId, EntryRef, Link, Parameter,
-                                         SemVer, StacStorage, Tool, chosen_format, ogc_id)
+from hydrowf_core.models.entries import (CONFIG_REF, DataInput, DataSource, DataType, Entry, EntryId, EntryRef, Link,
+                                         Parameter, SemVer, StacStorage, Tool, chosen_format, ogc_id)
 from hydrowf_ogc import caller, catalog, stac
 from hydrowf_ogc.credentials import Vendor, policy_fits, vendor_from
 from hydrowf_ogc.deletes import Eraser, Undeletable, erased, overlaps
@@ -863,7 +863,7 @@ class ArgoManager(BaseManager):
         (hydrowf-core design user-data.md 4.2): the client names it (`request`: PUBLISH_FIELDS), and
         everything else comes from the run, never from the client: its type (what the step wrote,
         hydrowf/step-formats), its location (the output's own key), and produced_by (this job step, with its
-        memo key, hydrowf/step-keys, when it has one). The
+        memo key, hydrowf/step-keys, when it has one, and the configs the job used, hydrowf/configs). The
         registry gets it with the caller's token and this service's; the stored entry is returned, and of its
         refusals only those about the entry (PASSED_THROUGH) reach the client as said. JobNotFoundError for
         someone else's job; Unpublishable otherwise."""
@@ -887,10 +887,16 @@ class ArgoManager(BaseManager):
         datatype = run.step_formats.get(ref, "")
         type_id, _, type_version = datatype.rpartition("@")
         memo_key = self._memo_key(run, step)      # a later run whose step has this key may reuse it
+        used = []                                   # the configs the run used (hydrowf/configs, render's)
+        for config in sorted(set(run.configs.values())):
+            if found := re.fullmatch(CONFIG_REF, config):
+                used.append({"id": found[1], "version": found[2]})
+            else:                                   # render writes id@version: someone edited the workflow
+                LOGGER.warning("job %s: hydrowf/configs names %r, not a config: left out", job_id, config)
         entry = {**request, "kind": "data", "type": {"id": type_id, "version": type_version}, "location": key,
                  "produced_by": {"job": run.name, "step": step, "output": output,
                                  "pipeline": {"id": run.pipeline, "version": run.labels.get("hydrowf/version", "")},
-                                 **({"key": memo_key} if memo_key else {})}}
+                                 **({"key": memo_key} if memo_key else {}), **({"configs": used} if used else {})}}
         try:
             ENTRY.validate_python(entry)             # core's own checks first: a clear 422 before the registry
         except ValidationError as err:
