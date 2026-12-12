@@ -114,6 +114,15 @@
   title: NGIAB run folder
   storage: {driver: stac, format: other, archive: tgz}    # a working folder: one .tgz, its s3 URL in results
 
+# 1.1.0: the folder's files are named after it (config/<folder>_subset.gpkg, troute.yaml's geo_file_path), so it is
+# read only as ngen-run (core refuses a tool port that could put it elsewhere)
+- kind: datatype
+  id: hydrowf/ngen-run
+  version: 1.1.0
+  title: NGIAB run folder
+  storage: {driver: stac, format: other, archive: tgz}
+  holds: {kind: directory, name: ngen-run}
+
 # Images built in hydrowf-tools (nextgen/<tool>/Dockerfile) are released by a tag <tool>/v<version>,
 # which publishes ghcr.io/aquaveo/<tool>:<version>. Each is pinned here by digest (the entry model takes
 # a tag or a digest, not both), with the version it was released as in a comment.
@@ -228,6 +237,62 @@
        path: .ngiab/hydrofabric/v2.2/conus_igraph_network.gpickle}
   outputs:
     - {name: ngen_run, type: directory, data: hydrowf/ngen-run, path: "{run_name}"}
+  cpu: 4
+  ram_mb: 16384
+
+# 5.1.0: the run folder is always ngen-run (hydrowf/ngen-run 1.1.0 holds the name): its files are named after it
+# (config/ngen-run_subset.gpkg), so a run_name that differed between two steps broke the reader
+- kind: tool
+  id: hydrowf/ngiab-preprocess
+  version: 5.1.0
+  title: NGIAB data preprocess
+  image: ghcr.io/aquaveo/ngiab-preprocess@sha256:6a39edcb49f5bac72936b56b1dc3fa158caea0c08e09ec7b73b80b6c726e4f81   # 5.0.0
+  command: [cli]
+  # The preprocessor reads the hydrofabric from ~/.ngiab/hydrofabric/v2.2/, so HOME is the workdir.
+  env: {HOME: "{workdir}"}
+  files: {.ngiab/hydrofabric/v2.2/no_update: ""}       # stops validate_hydrofabric() from prompting
+  network: true                                         # forcings come from public S3 buckets
+  args:
+    - --output_root
+    - "{workdir}"
+    - -o
+    - "{workdir}/ngen-run"
+    - -s
+    - -f
+    - -r
+    - -i
+    - "{feature}"
+    - --start_date
+    - "{start_date}"
+    - --end_date
+    - "{end_date}"
+    - {when: model, args: ["--{model}"]}
+    - --source
+    - "{source}"
+    - --subset_type
+    - "{subset_type}"
+    - {when: nwm_gw, args: [--nwm_gw]}
+    - --precip_max_gap
+    - "{precip_max_gap}"
+  inputs:
+    # the forms ngiab_data_cli parses: gage-<id> is looked up, anything else becomes cat-<last part>;
+    # dates are strptime "%Y-%m-%d" or "%Y-%m-%d %H:%M"
+    - {name: feature, type: string, pattern: '(gage|cat|wb)-[0-9A-Za-z]+|[0-9]+',
+       description: "gage-01646500, or a catchment: cat-5173 (wb-5173 and 5173 mean the same)"}
+    - {name: start_date, type: string, pattern: '[0-9]{4}-[0-9]{2}-[0-9]{2}( [0-9]{2}:[0-9]{2})?', description: "2017-10-01 or 2017-10-01 06:00"}
+    - {name: end_date, type: string, pattern: '[0-9]{4}-[0-9]{2}-[0-9]{2}( [0-9]{2}:[0-9]{2})?'}
+    - {name: model, type: enum, symbols: [lstm, lstm_rust, dhbv2, dhbv2_daily, summa, snow17, sacsma],
+       optional: true, description: "empty = CFE + NOAH-OWP"}
+    - {name: source, type: enum, symbols: [nwm, aorc], default: nwm}
+    - {name: subset_type, type: enum, symbols: [nexus, catchment], default: nexus}
+    - {name: nwm_gw, type: boolean, default: false}
+    - {name: precip_max_gap, type: int, default: 6}
+    - {name: hydrofabric, type: file, data: hydrowf/hydrofabric-gpkg,
+       path: .ngiab/hydrofabric/v2.2/conus_nextgen.gpkg}
+    - {name: hydrofabric_graph, type: file, data: hydrowf/hydrofabric-graph, optional: true,
+       path: .ngiab/hydrofabric/v2.2/conus_igraph_network.gpickle}
+  outputs:
+    - {name: ngen_run, type: directory, data: hydrowf/ngen-run, path: ngen-run}
   cpu: 4
   ram_mb: 16384
 
@@ -352,6 +417,43 @@
     - {name: run_name, type: string, default: ngen-run}
   outputs:
     - {name: ngen_run, type: directory, data: hydrowf/ngen-run, path: "{run_name}"}   # same folder
+  cpu: 1
+  ram_mb: 2048
+# 0.4.0: the run folder is always ngen-run (hydrowf/ngen-run 1.1.0 holds the name): its files are named after it
+# (config/ngen-run_subset.gpkg), so a run_name that differed between two steps broke the reader
+- kind: tool
+  id: hydrowf/ngiab-models
+  version: 0.4.0
+  title: NextGen model chain (rebuild the realization)
+  image: ghcr.io/aquaveo/ngiab-preprocess@sha256:6a39edcb49f5bac72936b56b1dc3fa158caea0c08e09ec7b73b80b6c726e4f81   # 5.0.0
+  command: [cli]
+  env: {HOME: "{workdir}"}
+  files: {.ngiab/hydrofabric/v2.2/no_update: ""}       # the preprocessor keeps its settings under ~/.ngiab
+  network: true                                         # model parameters come from public S3
+  args:
+    - --output_root
+    - "{workdir}"
+    - --vpu
+    - "01"
+    - -o
+    - "{workdir}/ngen-run"
+    - -r
+    - --models
+    - "{models}"
+    - --start_date
+    - "{start_date}"
+    - --end_date
+    - "{end_date}"
+  inputs:
+    - {name: ngen_run, type: directory, data: hydrowf/ngen-run, path: ngen-run}
+    # the chains that ran end to end on the pinned ngiab-run image
+    - {name: models, type: enum, many: true, symbols: [sloth, nom, cfe, casam, snow17, sac-sma, lstm, lstm_rust, dhbv2],
+       description: "the models in the order they run, e.g. sloth nom cfe, snow17 nom sac-sma, sloth nom casam, lstm or dhbv2. dhbv2 gives zero runoff for its first 358 days (it warms up on 351 days of history): start a year early. casam gives no streamflow in this setup (all rain infiltrates)"}
+    - {name: start_date, type: string, pattern: '[0-9]{4}-[0-9]{2}-[0-9]{2}( [0-9]{2}:[0-9]{2})?',
+       description: "the run folder's start; its forcings must cover it"}
+    - {name: end_date, type: string, pattern: '[0-9]{4}-[0-9]{2}-[0-9]{2}( [0-9]{2}:[0-9]{2})?'}
+  outputs:
+    - {name: ngen_run, type: directory, data: hydrowf/ngen-run, path: ngen-run}   # same folder
   cpu: 1
   ram_mb: 2048
 - kind: tool
