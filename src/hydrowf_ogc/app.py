@@ -251,8 +251,8 @@ def landing_page(api: API, api_request: APIRequest) -> Result:
 
 def job_steps(api: API, api_request: APIRequest, job_id: str) -> Result:
     """GET /jobs/{id}/steps: each step's status in the caller's job (ArgoManager.get_job_steps). Not
-    pygeoapi's: OGC API - Processes reports a job as a whole."""
-    headers = {"Content-Type": "application/json"}
+    pygeoapi's: OGC API - Processes reports a job as a whole. Never cached: it holds the values the caller ran with."""
+    headers = {"Content-Type": "application/json", "Cache-Control": "no-store"}
     try:
         return headers, HTTPStatus.OK, api.manager.get_job_steps(job_id)
     except JobNotFoundError as err:
