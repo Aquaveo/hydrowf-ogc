@@ -693,8 +693,9 @@ class ArgoManager(BaseManager):
         """{"jobID", "steps": {step: status}} for the caller's job, statuses as STEP_STATUS words, "pipeline":
         {"id", "version"} it ran (a client draws its steps; not for runs from before versions), and, when
         outputs were reused, "cached": {"<step>/<output>": "id@version"}, and when it kept any, "kept":
-        ["<step>/<output>", ...] (what publish_output may publish once it succeeds), and while it is paused at
-        the storage quota, "paused": {"since", "until"} (null until the step at work finishes). Every step of
+        ["<step>/<output>", ...] (what publish_output may publish once it succeeds), "inputs": {input: value} the
+        run used (defaults applied; not for runs from before the record, or too long to record), and while it is
+        paused at the storage quota, "paused": {"since", "until"} (null until the step at work finishes). Every step of
         the job's pipeline is listed when the pipeline is still offered; a reused step is cached, a step only
         reused steps read from skipped, and any other step the runner never started is pending while the job
         runs, and skipped once it has finished (a step before it failed)."""
@@ -715,7 +716,8 @@ class ArgoManager(BaseManager):
         return {"jobID": job_id, "steps": steps,
                 **({"pipeline": {"id": run.pipeline, "version": version}} if version else {}),
                 **({"cached": dict(run.cached)} if run.cached else {}),
-                **({"kept": list(run.keep)} if run.keep else {}), **({"paused": paused} if paused else {})}
+                **({"kept": list(run.keep)} if run.keep else {}), **({"paused": paused} if paused else {}),
+                **({"inputs": run.inputs} if run.inputs is not None else {})}
 
     def get_step_log(self, job_id: str, step: str, tail: int = LOG_LINES) -> dict:
         """{"jobID", "step", "status", "log", "truncated"} for a step of the caller's job: the last `tail` lines
