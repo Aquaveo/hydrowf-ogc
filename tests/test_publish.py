@@ -594,6 +594,13 @@ def test_a_directory_output_is_published_while_its_objects_are_there(stored):
         assert err.value.status == 404 and m.publisher.sent == []
 
 
+@pytest.mark.parametrize("inputs", [{"models": ["nom", "cfe"], "graph": None}, None], ids=["recorded", "before-record"])
+def test_a_jobs_steps_say_what_values_it_ran_with(inputs):
+    """A pipeline's values change per run: the version alone doesn't say what a job did."""
+    m = publishing(run=dataclasses.replace(DONE, inputs=inputs))
+    assert m.get_job_steps(JOB).get("inputs") == inputs
+
+
 @pytest.mark.parametrize("keep, kept", [(["run/ngen_run"], ["run/ngen_run"]), ([], None), (None, None)],
                          ids=["kept", "nothing-kept", "before-keep"])
 def test_a_jobs_steps_say_what_it_kept(keep, kept):
