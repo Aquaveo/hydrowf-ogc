@@ -239,3 +239,14 @@ def test_a_simulation_runs_the_chosen_config_on_a_folder_with_every_models_files
     assert run_args(workflow)[1:3] == ["--realization", f"{RUN.workdir}/inputs/realization.json"]
     assert json.loads(workflow["metadata"]["annotations"]["hydrowf/configs"]) == {
         "run/realization": "hydrowf/lstm-realization@0.1.0"}
+
+
+@pytest.mark.parametrize("given, name", [({}, "lstm-realization_0-1-0"), ({"configuration_name": "mine"}, "mine")])
+def test_a_simulations_results_are_named_after_its_realization_unless_named(given, name):
+    """ngiab-simulation 0.9.0: configuration_name (TEEHR's) left empty is the chosen config's name and version."""
+    workflow = render(find_pipeline(ENTRIES, "hydrowf/ngiab-simulation", "0.9.0"), ENTRIES,
+                      {"feature": "gage-01013500", "start_date": "2020-01-01", "end_date": "2020-02-01",
+                       "hydrofabric": "s3://my-bucket/hf.gpkg", "realization": "hydrowf/lstm-realization@0.1.0",
+                       **given}, lambda image: None, name="job-1")
+    args = next(t for t in workflow["spec"]["templates"] if t["name"] == "step-to-cng")["container"]["args"]
+    assert args[args.index("--configuration-name") + 1] == name
