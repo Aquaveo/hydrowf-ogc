@@ -250,3 +250,21 @@ def test_a_simulations_results_are_named_after_its_realization_unless_named(give
                        **given}, lambda image: None, name="job-1")
     args = next(t for t in workflow["spec"]["templates"] if t["name"] == "step-to-cng")["container"]["args"]
     assert args[args.index("--configuration-name") + 1] == name
+
+
+def test_a_simulation_of_several_realizations_prepares_once_and_runs_each_on_its_own():
+    """ngiab-simulation 0.10.0: run and to-cng run once per realization, each named after its own in TEEHR."""
+    chosen = ["hydrowf/lstm-realization@0.1.0", "hydrowf/sloth-nom-cfe-realization@0.1.0"]
+    workflow = render(find_pipeline(ENTRIES, "hydrowf/ngiab-simulation", "0.10.0"), ENTRIES,
+                      {"feature": "gage-01013500", "start_date": "2020-01-01", "end_date": "2020-02-01",
+                       "hydrofabric": "s3://my-bucket/hf.gpkg", "realization": chosen},
+                      lambda image: None, name="job-1")
+    tasks = {t["name"]: t for t in workflow["spec"]["templates"][0]["dag"]["tasks"]}
+    assert sorted(tasks) == ["models", "preprocess", "run-1", "run-2", "to-cng-1", "to-cng-2"]
+    names = []
+    for n in (1, 2):
+        args = next(t for t in workflow["spec"]["templates"] if t["name"] == f"step-to-cng-{n}")["container"]["args"]
+        names.append(args[args.index("--configuration-name") + 1])
+    assert names == ["lstm-realization_0-1-0", "sloth-nom-cfe-realization_0-1-0"]
+    assert json.loads(workflow["metadata"]["annotations"]["hydrowf/configs"]) == {
+        "run-1/realization": chosen[0], "run-2/realization": chosen[1]}

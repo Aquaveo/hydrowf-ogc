@@ -505,6 +505,20 @@ def test_someone_elses_or_an_unknown_steps_log_is_404_and_a_token_is_needed(clie
     assert kube.asked == []
 
 
+def test_a_step_run_once_per_config_is_listed_as_its_copies_with_their_configs(client, runtime):
+    job = started(client, runtime)
+    first, second, *rest = [step["name"] for step in private()["steps"]]
+    branches = {f"{second}-1": {"step": second, "config": "alice/a@0.1.0"},
+                f"{second}-2": {"step": second, "config": "alice/b@0.1.0"}}
+    runtime.runs[job] = dataclasses.replace(runtime.runs[job], phase="Failed", branches=branches,
+                                            steps={first: "Succeeded", f"{second}-1": "Succeeded",
+                                                   f"{second}-2": "Failed"})
+    answer = steps_of(client, job).json()
+    assert list(answer["steps"]) == [first, f"{second}-1", f"{second}-2", *rest]
+    assert answer["steps"][f"{second}-1"] == "successful" and answer["steps"][f"{second}-2"] == "failed"
+    assert answer["branches"] == branches
+
+
 def test_steps_come_in_the_pipelines_order(client, runtime):
     job = started(client, runtime)
     names = [step["name"] for step in private()["steps"]]

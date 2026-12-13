@@ -1049,6 +1049,55 @@
     run: {step: run, output: ngen_run}
     cng: {step: to-cng, output: cng}
 
+# 0.10.0: several realizations in one run. The folder is prepared once; run and to-cng run once per realization
+# (run-1, to-cng-1, ...), each named after its realization in TEEHR, and a failed one doesn't stop the others.
+- kind: pipeline
+  id: hydrowf/ngiab-simulation
+  version: 0.10.0
+  title: Preprocess once, run NextGen with each chosen model setup, convert each to cloud-native files
+  inputs:
+    - {name: feature, type: string}
+    - {name: start_date, type: string}
+    - {name: end_date, type: string}
+    - {name: hydrofabric, type: file, data: hydrowf/hydrofabric-gpkg}
+    - {name: hydrofabric_graph, type: file, data: hydrowf/hydrofabric-graph, optional: true,
+       description: "without it, the preprocessor builds the graph from the gpkg"}
+    - {name: realization, type: config, many: true,
+       schemas: [{id: hydrowf/ngen-realization, version: 1.0.0}, {id: hydrowf/ngen-realization, version: 2.0.0}],
+       description: "the model setups: each runs on the same prepared folder, as its own branch"}
+    - {name: configuration_name, type: string, default_from: realization,
+       description: "the name its results carry in TEEHR; left empty, each branch is named after its realization (with several, leave it empty)"}
+  steps:
+    - name: preprocess
+      tool: {id: hydrowf/ngiab-preprocess, version: 5.1.0}
+      inputs:
+        hydrofabric: {input: hydrofabric}
+        hydrofabric_graph: {input: hydrofabric_graph}
+        feature: {input: feature}
+        start_date: {input: start_date}
+        end_date: {input: end_date}
+    - name: models
+      tool: {id: hydrowf/ngiab-models, version: 0.4.0}
+      inputs:
+        ngen_run: {step: preprocess, output: ngen_run}
+        models: {value: [sloth, nom, cfe, casam, snow17, sac-sma, lstm, lstm_rust, dhbv2]}
+        start_date: {input: start_date}
+        end_date: {input: end_date}
+    - name: run
+      tool: {id: hydrowf/ngiab-run, version: 2.3.0}
+      for_each: realization
+      inputs:
+        ngen_run: {step: models, output: ngen_run}
+        realization: {input: realization}
+    - name: to-cng
+      tool: {id: hydrowf/ngiab-to-cng, version: 0.7.0}
+      inputs:
+        ngen_run: {step: run, output: ngen_run}
+        configuration_name: {input: configuration_name}
+  outputs:
+    run: {step: run, output: ngen_run}
+    cng: {step: to-cng, output: cng}
+
 - kind: pipeline
   id: hydrowf/ngiab-calibration
   version: 0.2.0
