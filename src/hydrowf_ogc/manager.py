@@ -694,14 +694,19 @@ class ArgoManager(BaseManager):
         {"id", "version"} it ran (a client draws its steps; not for runs from before versions), and, when
         outputs were reused, "cached": {"<step>/<output>": "id@version"}, and when it kept any, "kept":
         ["<step>/<output>", ...] (what publish_output may publish once it succeeds), "inputs": {input: value} the
-        run used (defaults applied; not for runs from before the record, or too long to record), and while it is
-        paused at the storage quota, "paused": {"since", "until"} (null until the step at work finishes). Every step of
-        the job's pipeline is listed when the pipeline is still offered; a reused step is cached, a step only
+        run used (defaults applied; not for runs from before the record, or too long to record), when it ran a step
+        once per config (fan_out), "branches": {"<step>-<n>": {"step", "config"}}, and while it is paused at the
+        storage quota, "paused": {"since", "until"} (null until the step at work finishes). Every step of the job's
+        pipeline is listed when the pipeline is still offered, a step run per config as its copies; a reused step
+        is cached, a step only
         reused steps read from skipped, and any other step the runner never started is pending while the job
         runs, and skipped once it has finished (a step before it failed)."""
         run = run or self._run(job_id)
         found = self.pipeline_entries(run.pipeline, run.labels.get("hydrowf/version", ""))
-        planned = [step.name for step in found[0].steps] if found else []
+        copies: dict[str, list[str]] = {}
+        for name, branch in run.branches.items():
+            copies.setdefault(branch["step"], []).append(name)
+        planned = [name for step in found[0].steps for name in copies.get(step.name, [step.name])] if found else []
         cached = {ref.partition("/")[0] for ref in run.cached}
         not_run = {**dict.fromkeys(run.skipped, "skipped"), **dict.fromkeys(cached, "cached")}
         never_ran = "skipped" if run.finished else "pending"
@@ -717,6 +722,7 @@ class ArgoManager(BaseManager):
                 **({"pipeline": {"id": run.pipeline, "version": version}} if version else {}),
                 **({"cached": dict(run.cached)} if run.cached else {}),
                 **({"kept": list(run.keep)} if run.keep else {}), **({"paused": paused} if paused else {}),
+                **({"branches": run.branches} if run.branches else {}),
                 **({"inputs": run.inputs} if run.inputs is not None else {})}
 
     def get_step_log(self, job_id: str, step: str, tail: int = LOG_LINES) -> dict:
@@ -927,6 +933,7 @@ class ArgoManager(BaseManager):
         if found is None:
             return None
         pipeline, entries = found
+        step = run.branches.get(step, {}).get("step", step)       # a copy runs its step's tool (fan_out)
         ref = next((s.tool.key() for s in pipeline.steps if s.name == step), None)
         tool = next((x for x in entries if isinstance(x, Tool) and (x.id, x.version) == ref), None)
         return key if tool is not None and tool.memoizable else None
