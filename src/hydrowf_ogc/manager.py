@@ -70,9 +70,10 @@ from pygeoapi.util import DATETIME_FORMAT, JobStatus
 from hydrowf_core.adapters.argo import (FILE_TYPES, MAX_KEEP_DAYS, BadInputs, InputKey, Reader, UnsupportedForArgo,
                                         latest_datatypes, output_formats, render, step_keys)
 from hydrowf_core.adapters.argo_runtime import ArgoRuntime, RunStatus
+from hydrowf_core.config_text import ConfigTextError, load_config_text
 from hydrowf_core.models import Pipeline
-from hydrowf_core.models.entries import (CONFIG_REF, DataInput, DataSource, DataType, Entry, EntryId, EntryRef, Link,
-                                         Parameter, SemVer, StacStorage, Tool, chosen_format, ogc_id)
+from hydrowf_core.models.entries import (CONFIG_REF, MAX_CONFIG_BYTES, DataInput, DataSource, DataType, Entry, EntryId,
+                                         EntryRef, Link, Parameter, SemVer, StacStorage, Tool, chosen_format, ogc_id)
 from hydrowf_ogc import caller, catalog, stac
 from hydrowf_ogc.credentials import Vendor, policy_fits, vendor_from
 from hydrowf_ogc.deletes import Eraser, Undeletable, erased, overlaps
@@ -136,6 +137,7 @@ LOG_TRIES = 4                         # asks for fewer lines when the newest don
 
 
 PUBLISH_FIELDS = {"id", "version", "title", "description", "visibility", "extent"}   # all a client may set
+SAVE_FIELDS = {"id", "version", "title", "description", "visibility", "schema"}     # saving an output as a config
 
 
 class ForbiddenInput(ProcessorExecuteError):
@@ -887,7 +889,10 @@ class ArgoManager(BaseManager):
             url = self.runtime.step_outputs(job_id).get(ref)
         if url is None:
             raise Unpublishable(404, f"step {step} of job {job_id} hasn't written {output}")
-        bucket, key = split_s3_url(url)
+        try:
+            bucket, key = split_s3_url(url)
+        except ValueError:                          # a status edited into something else: not the job's
+            bucket, key = "", ""
         if bucket != self.bucket or not clean_key(key) or job_of_key(key, caller.owner()) != run.name:
             raise Unpublishable(404, f"{ref} lies outside job {job_id}'s own keys")
         if self.presigner is not None and not self._stored(key):
@@ -895,21 +900,10 @@ class ArgoManager(BaseManager):
         datatype = run.step_formats.get(ref, "")
         type_id, _, type_version = datatype.rpartition("@")
         memo_key = self._memo_key(run, step)      # a later run whose step has this key may reuse it
-        used = []                                   # the configs the run used (hydrowf/configs, render's)
-        for config in sorted(set(run.configs.values())):
-            if found := re.fullmatch(CONFIG_REF, config):
-                used.append({"id": found[1], "version": found[2]})
-            else:                                   # render writes id@version: someone edited the workflow
-                LOGGER.warning("job %s: hydrowf/configs names %r, not a config: left out", job_id, config)
+        produced = self._producer(run, step, output)
         entry = {**request, "kind": "data", "type": {"id": type_id, "version": type_version}, "location": key,
-                 "produced_by": {"job": run.name, "step": step, "output": output,
-                                 "pipeline": {"id": run.pipeline, "version": run.labels.get("hydrowf/version", "")},
-                                 **({"key": memo_key} if memo_key else {}), **({"configs": used} if used else {})}}
-        try:
-            ENTRY.validate_python(entry)             # core's own checks first: a clear 422 before the registry
-        except ValidationError as err:
-            first = err.errors()[0]
-            raise Unpublishable(422, f"{'.'.join(str(p) for p in first['loc']) or 'entry'}: {first['msg']}") from err
+                 "produced_by": {**produced, **({"key": memo_key} if memo_key else {})}}
+        self._checked(entry)
         if stac.needs_period(entry):                # public: its manifest's period, else the request's (none: 422)
             try:
                 item_from = self._item_from(entry["type"])
@@ -917,6 +911,91 @@ class ArgoManager(BaseManager):
                 raise Unpublishable(503, "the registry can't be read right now") from err
             entry = self._with_manifest_period(entry, key, item_from)
         return stored(self.publisher, entry, caller.identity()[1], f"publishing {ref} of job {job_id}")
+
+    def save_output_as_config(self, job_id: str, step: str, output: str, request: object) -> dict:
+        """Save the caller's file output `step`/`output` of job `job_id` as a config of theirs (hydrowf-core design
+        realization-builder.md 4): the client names it and picks its schema (`request`: SAVE_FIELDS, `schema` as
+        <id>@<version>); its value is the file's, read as a config upload is (JSON or YAML, an object, at most
+        MAX_CONFIG_BYTES), and produced_by is this job step (no memo key: configs are never reused). The output
+        needn't be kept: the value is copied, so it must only still be in the bucket. The registry checks the
+        value against the schema. JobNotFoundError for someone else's job; Unpublishable otherwise."""
+        if self.publisher is None or self.presigner is None:
+            raise Unpublishable(404, "this service saves no outputs as configs (it needs `publish` and `downloads`)")
+        if not isinstance(request, dict) or not set(request) <= SAVE_FIELDS:   # before any Argo call
+            raise Unpublishable(400, f"the body is a JSON object of {', '.join(sorted(SAVE_FIELDS))}")
+        schema = request.get("schema")
+        named = re.fullmatch(CONFIG_REF, schema) if isinstance(schema, str) else None
+        if named is None:
+            raise Unpublishable(400, "schema is the config's schema, as <id>@<version>")
+        run = self._run(job_id)                    # the caller's own job, or a 404
+        ref = f"{step}/{output}"
+        with job_lookup(job_id):                   # deleted since _run: a 404 too
+            url = self.runtime.step_outputs(job_id).get(ref)
+        if url is None:
+            raise Unpublishable(404, f"step {step} of job {job_id} hasn't written {output}")
+        try:
+            bucket, key = split_s3_url(url)
+        except ValueError:                          # a status edited into something else: not the job's
+            bucket, key = "", ""
+        if bucket != self.bucket or not clean_key(key) or job_of_key(key, caller.owner()) != run.name:
+            raise Unpublishable(404, f"{ref} lies outside job {job_id}'s own keys")
+        if key.endswith("/"):
+            raise Unpublishable(400, f"{ref} is a directory: only a file output becomes a config")
+        value = self._config_value(url, ref, job_id)
+        entry = {**{k: v for k, v in request.items() if k != "schema"}, "kind": "config",
+                 "type": {"id": named[1], "version": named[2]}, "value": value,
+                 "produced_by": self._producer(run, step, output)}
+        self._checked(entry)
+        return stored(self.publisher, entry, caller.identity()[1], f"saving {ref} of job {job_id} as a config")
+
+    def _config_value(self, url: str, ref: str, job_id: str) -> dict:
+        """The config value the file at `url` holds. Unpublishable: 404 gone (deleted, or an intermediate output
+        collected when its run completed), 400 over MAX_CONFIG_BYTES or not a config's value, 503 unreadable."""
+        try:
+            raw = self.presigner.read(url, MAX_CONFIG_BYTES)
+        except ClientError as err:
+            code = err.response.get("Error", {}).get("Code")
+            if code in ("NoSuchKey", "404"):
+                raise Unpublishable(404, f"{ref} of job {job_id} is gone (deleted, or not kept and collected)") \
+                    from err
+            if code != "InvalidRange":             # bytes=0-N of an empty object: empty, refused below
+                LOGGER.warning("saving %s of job %s: %s", ref, job_id, err)
+                raise Unpublishable(503, "the bucket can't be read right now") from err
+            raw = b""
+        except BotoCoreError as err:
+            LOGGER.warning("saving %s of job %s: %s", ref, job_id, err)
+            raise Unpublishable(503, "the bucket can't be read right now") from err
+        except TooLarge as err:
+            raise Unpublishable(400, f"{ref} is over {MAX_CONFIG_BYTES // 1024} KiB, a config's most") from err
+        try:
+            return load_config_text(raw.decode("utf-8"))
+        except UnicodeDecodeError as err:
+            raise Unpublishable(400, f"{ref} isn't a config's value: it isn't UTF-8 text") from err
+        except ConfigTextError as err:
+            raise Unpublishable(400, f"{ref} isn't a config's value: {err}") from err
+
+    @staticmethod
+    def _producer(run: RunStatus, step: str, output: str) -> dict:
+        """produced_by for `step`/`output` of `run`, without a memo key: the job, its pipeline, and the configs
+        the run used (hydrowf/configs, render's; anything not id@version is an edited workflow's, left out)."""
+        used = []
+        for config in sorted(set(run.configs.values())):
+            if found := re.fullmatch(CONFIG_REF, config):
+                used.append({"id": found[1], "version": found[2]})
+            else:
+                LOGGER.warning("job %s: hydrowf/configs names %r, not a config: left out", run.name, config)
+        return {"job": run.name, "step": step, "output": output,
+                "pipeline": {"id": run.pipeline, "version": run.labels.get("hydrowf/version", "")},
+                **({"configs": used} if used else {})}
+
+    @staticmethod
+    def _checked(entry: dict) -> None:
+        """core's own checks first: a clear 422 before the registry."""
+        try:
+            ENTRY.validate_python(entry)
+        except ValidationError as err:
+            first = err.errors()[0]
+            raise Unpublishable(422, f"{'.'.join(str(p) for p in first['loc']) or 'entry'}: {first['msg']}") from err
 
     def _memo_key(self, run: RunStatus, step: str) -> str | None:
         """The memo key `run` recorded for `step` (hydrowf/step-keys), when the run's pipeline, as the registry
