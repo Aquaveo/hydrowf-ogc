@@ -75,10 +75,10 @@ def remote(fake, ttl=60, clock=None):
 
 
 def test_every_public_pipeline_version_is_a_process_and_its_id_the_latest():
-    fake = FakeRegistry(SHIPPED + [body(SIM_ID, "0.2.0"), body(SIM_ID, "0.10.0")])
+    fake = FakeRegistry(SHIPPED + [body(SIM_ID, "9.2.0"), body(SIM_ID, "9.10.0")])   # above every shipped one
     processes = remote(fake).processes()
-    assert {f"{SIM}@0.1.0", f"{SIM}@0.2.0", f"{SIM}@0.10.0", SIM} <= set(processes)
-    assert processes[SIM].version == "0.10.0"                  # SemVer order, not text order
+    assert {f"{SIM}@0.1.0", f"{SIM}@9.2.0", f"{SIM}@9.10.0", SIM} <= set(processes)
+    assert processes[SIM].version == "9.10.0"                  # SemVer order, not text order
 
 
 def test_a_snapshot_is_kept_for_ttl_seconds():
