@@ -16,6 +16,7 @@ pygeoapi builds every link as server.url + "/processes":
     GET    /jobs/{id}/steps                                          each step's status in their job
     GET    /jobs/{id}/steps/{step}/log[?tail=]                       the end of a step's log in their job
     POST   /jobs/{id}/outputs/{step}/{output}/publish                a kept output as a data source of theirs
+    POST   /jobs/{id}/outputs/{step}/{output}/config                 a file output saved as a config of theirs
     POST   /jobs/{id}/resume                                         their job paused at the storage quota
     GET    /datatypes  /data[?type=&owner=me]  /data/{ns}/{name}/{v}  open: public data; their own with a token
     GET    /data/{ns}/{name}/{v}/files/{path}                        a 302 to a presigned GET of that file
@@ -291,6 +292,24 @@ def job_publish(api: API, api_request: APIRequest, job_id: str, step: str, outpu
     except Unpublishable as err:
         message = err.message if isinstance(err.message, dict) else {"error": err.message}
         return headers, err.status, message
+
+
+def job_save_config(api: API, api_request: APIRequest, job_id: str, step: str, output: str) -> Result:
+    """POST /jobs/{id}/outputs/{step}/{output}/config: the caller's file step output saved as a config of theirs
+    in hydrowf-registry (ArgoManager.save_output_as_config). Not pygeoapi's. The body names it and its schema:
+    {id, version, title, schema: "<id>@<version>", description?, visibility?}; 201 and the stored entry, or the
+    refusal's status and why."""
+    headers = {"Content-Type": "application/json"}
+    try:
+        request = json.loads(api_request._data or b"{}")
+    except ValueError:
+        return headers, HTTPStatus.BAD_REQUEST, {"error": "the body is a JSON object"}
+    try:
+        return headers, HTTPStatus.CREATED, api.manager.save_output_as_config(job_id, step, output, request)
+    except JobNotFoundError as err:
+        return headers, HTTPStatus.NOT_FOUND, {"error": str(err)}
+    except Unpublishable as err:
+        return headers, err.status, err.message if isinstance(err.message, dict) else {"error": err.message}
 
 
 def job_resume(api: API, api_request: APIRequest, job_id: str) -> Result:
@@ -613,6 +632,7 @@ def create_app(config: dict, openapi: dict, bearer: BearerAuth | None) -> Starle
         route("/jobs/{job_id}/steps/{step}/log", {"GET": job_step_log}),
         route("/jobs/{job_id}/outputs/{step}/{output}", {"DELETE": job_output_delete}),
         route("/jobs/{job_id}/outputs/{step}/{output}/publish", {"POST": job_publish}),
+        route("/jobs/{job_id}/outputs/{step}/{output}/config", {"POST": job_save_config}),
         route("/jobs/{job_id}/resume", {"POST": job_resume}),
         # Data sources: public ones open to anyone, a caller's own with their token (data.py)
         route("/datatypes", {"GET": data_types}, open_reads=True),

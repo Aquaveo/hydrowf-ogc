@@ -372,6 +372,28 @@ with the client's secret in `HYDROWF_OGC_CLIENT_SECRET`. In Keycloak: a confiden
 with service accounts on, the realm role `produced-by-writer` in its service-account roles, and the
 `hydrowf-api` audience; hydrowf-registry runs with `HYDROWF_OGC_CLIENT_ID=hydrowf-ogc`.
 
+### Saving a file output as a config
+
+`POST /ogc/jobs/{id}/outputs/{step}/{output}/config` (a bearer token; the caller's own job) saves a small file a
+step wrote as a config of the caller's (`ArgoManager.save_output_as_config`; hydrowf-core design
+realization-builder.md 4), e.g. a realization a tool built:
+
+```json
+{"id": "alice/my-realization", "version": "0.1.0", "title": "SLoTH, NOM, CFE",
+ "schema": "hydrowf/ngen-realization@2.0.0"}
+```
+
+The body names it and picks its schema (`id`, `version`, `title`, `description`, `visibility`, `schema` as
+`<id>@<version>`; anything else is `400`). Its value is the file's, read as a config upload is (JSON or YAML, one
+object, at most 256 KiB) and copied into the entry, so the output needn't be kept: it must only still be in the
+bucket (a pipeline output stays until the job is deleted; an intermediate one nobody kept goes when the run
+completes). `produced_by` is this job step, without a memo key (configs are never reused), set by this service
+as for a kept output. The registry checks the value against the schema. `201` and the stored entry; someone
+else's job, a step that didn't write it, or an output gone is `404`; a directory output, a file over 256 KiB or
+one that isn't a config's value is `400`; an entry hydrowf-core refuses is `422`; the registry's `403`, `409`
+and `422` pass through, as for publishing. It needs both `publish` and `downloads` (reading the file);
+without either it answers `404`.
+
 ## Data sources
 
 What the registry holds as data, for reading ([data.py](../src/hydrowf_ogc/data.py), hydrowf-core design
