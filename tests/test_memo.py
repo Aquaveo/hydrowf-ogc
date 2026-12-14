@@ -145,6 +145,31 @@ def test_an_s3_input_no_live_data_source_holds_makes_its_readers_keyless():
     assert annotation(execute(fake), "hydrowf/step-keys", {}) == {}
 
 
+CORPUS = {"kind": "data", "id": "hydrowf/corpus", "version": "1.0.0", "title": "corpus", "visibility": "public",
+          "owner": SOMEONE, "type": {"id": "hydrowf/words", "version": "1.0.0"},
+          "location": "platform/hydrowf/corpus/1.0.0/text/"}
+CORPUS_URL = f"s3://my-bucket/{CORPUS['location']}"
+ON_CORPUS_TEXT = {"text": {"data": {"id": "hydrowf/corpus", "version": "1.0.0"}}, "n": {"input": "n"}}
+ON_CORPUS = {**FLOW, "id": "hydrowf/words-on-corpus", "inputs": [{"name": "n", "type": "int", "default": 2}],
+             "steps": [{**FLOW["steps"][0], "inputs": ON_CORPUS_TEXT}, *FLOW["steps"][1:]]}
+
+
+def test_an_s3_input_inside_hosted_data_no_run_wrote_counts_as_a_data_block_on_it():
+    by_url = annotation(execute(registry_with(CORPUS), inputs={"text": CORPUS_URL}), "hydrowf/step-keys")
+    by_block = annotation(execute(registry_with(CORPUS, ON_CORPUS), "hydrowf:words-on-corpus", {"n": 2}),
+                          "hydrowf/step-keys")
+    assert set(by_url) == {"split", "count"} and by_url == by_block
+    inside = annotation(execute(registry_with(CORPUS), inputs={"text": f"{CORPUS_URL}chapter-1/"}),
+                        "hydrowf/step-keys")
+    assert inside["split"] != by_url["split"]                  # a folder inside it: its path counts
+
+
+def test_data_uploaded_under_users_gives_no_key_its_owner_may_upload_over_it():
+    upload = {**CORPUS, "id": "alice/corpus", "owner": ME, "location": f"users/{ME}/data/alice/corpus/1.0.0/text/"}
+    url = f"s3://my-bucket/{upload['location']}"
+    assert annotation(execute(registry_with(upload), inputs={"text": url}), "hydrowf/step-keys", {}) == {}
+
+
 # ---- reuse: a live data source written under the step's key
 
 

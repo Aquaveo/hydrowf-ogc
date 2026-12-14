@@ -290,9 +290,12 @@ Publishing a kept output as a data source is the next section; deleting one come
 A tool marked `memoizable` gives the same bytes for the same inputs (hydrowf-core design `user-data.md` 8), so
 a run may reuse an earlier output instead of running the step again. Every run records each memoizable step's
 memo key (`hydrowf/step-keys`): the tool, its inputs and the datatypes it writes. An `s3://` input counts by
-the `produced_by` of the live data source that holds it, read from the registry at execute. One no data source with
-a key holds (an upload, a shared input), or any while the registry can't be read, leaves the step keyless, and
-every step that reads its outputs: they always run.
+the `produced_by` of the live data source that holds it, read from the registry at execute. One that only data the
+platform hosts holds (a data source under `platform/<ns>/<name>/<version>/` that no run wrote, such as a registered
+hydrofabric) counts as that data source's id@version, the key a data block naming it gives: a link and a block share
+reuse. One no such data source holds (an upload, a shared input, a user's own data under `users/`, which its owner
+could write over), or any while the registry can't be read, leaves the step keyless, and every step that reads its
+outputs: they always run.
 
 With a registry, a step is reused when a data source the caller may use, read from the registry at execute
 (withdrawn ones are never used), was published from an output written under the step's key: the same
