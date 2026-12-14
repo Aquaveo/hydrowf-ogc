@@ -67,13 +67,14 @@ from pygeoapi.process.base import (BaseProcessor, JobNotFoundError, JobResultNot
 from pygeoapi.process.manager.base import BaseManager
 from pygeoapi.util import DATETIME_FORMAT, JobStatus
 
-from hydrowf_core.adapters.argo import (FILE_TYPES, MAX_KEEP_DAYS, BadInputs, InputKey, Reader, UnsupportedForArgo,
-                                        latest_datatypes, output_formats, render, step_keys)
+from hydrowf_core.adapters.argo import (FILE_TYPES, MAX_KEEP_DAYS, BadInputs, HeldBy, InputKey, Reader,
+                                        UnsupportedForArgo, latest_datatypes, output_formats, render, step_keys)
 from hydrowf_core.adapters.argo_runtime import ArgoRuntime, RunStatus
 from hydrowf_core.config_text import ConfigTextError, load_config_text
 from hydrowf_core.models import Pipeline
 from hydrowf_core.models.entries import (CONFIG_REF, MAX_CONFIG_BYTES, DataInput, DataSource, DataType, Entry, EntryId,
-                                         EntryRef, Link, Parameter, SemVer, StacStorage, Tool, chosen_format, ogc_id)
+                                         EntryRef, Link, Parameter, PLATFORM_PREFIX, SemVer, StacStorage, Tool,
+                                         chosen_format, ogc_id)
 from hydrowf_ogc import caller, catalog, stac
 from hydrowf_ogc.credentials import Vendor, policy_fits, vendor_from
 from hydrowf_ogc.deletes import Eraser, Undeletable, erased, overlaps
@@ -509,8 +510,11 @@ class ArgoManager(BaseManager):
     def _input_key(self, data: list[DataSource]) -> InputKey:
         """core's InputKey for this run: an s3:// input in our bucket counts as (produced_by.key, its output, the
         path below the entry's location) of the live data source that holds it (data.holding), when exactly one
-        such answer has a key; None otherwise, and the step reading it always runs."""
-        def input_key(url: str) -> tuple[str, str, str] | None:
+        such answer has a key. Else, as HeldBy the one data source no run wrote that the platform hosts
+        (platform/<ns>/<name>/<version>/, which no user can upload over; an upload under users/ could change
+        under its key): a data block naming it gets the same key. None otherwise, and the step reading it always
+        runs."""
+        def input_key(url: str) -> tuple[str, str, str] | HeldBy | None:
             try:
                 bucket, key = split_s3_url(url)
             except ValueError:
@@ -522,9 +526,16 @@ class ArgoManager(BaseManager):
             except BucketUnavailable as err:       # whether a location is a folder can't be told: no key
                 LOGGER.warning("memo key of %s: %s", key, err)
                 return None
-            found = {(x.produced_by.key, x.produced_by.output, key[len(x.location.rstrip("/")):].strip("/"))
+
+            def below(x: DataSource) -> str:
+                return key[len(x.location.rstrip("/")):].strip("/")
+            found = {(x.produced_by.key, x.produced_by.output, below(x))
                      for x in holders if x.produced_by is not None and x.produced_by.key is not None}
-            return found.pop() if len(found) == 1 else None
+            if found:
+                return found.pop() if len(found) == 1 else None
+            hosted = {HeldBy(f"{x.id}@{x.version}", below(x))
+                      for x in holders if x.produced_by is None and x.location.startswith(PLATFORM_PREFIX)}
+            return hosted.pop() if len(hosted) == 1 else None
         return input_key
 
     def _hits(self, p: PipelineProcessor, keys: dict[str, str], data: list[DataSource]
