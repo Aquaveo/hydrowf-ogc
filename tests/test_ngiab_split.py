@@ -111,3 +111,16 @@ def test_a_1_0_0_realization_config_is_refused_saying_why():
         render(find_pipeline(ENTRIES, "hydrowf/ngiab-realization-run", "0.3.0"), ENTRIES,
                {"ngen_run": "s3://my-bucket/runs/r1/", "realization": "hydrowf/lstm-realization@0.1.0"},
                lambda image: None, name="job-1")
+
+
+@pytest.mark.parametrize("pipeline, version, inputs", [
+    ("hydrowf/ngiab-simulation", "0.13.0", INPUTS),
+    ("hydrowf/ngiab-simulation-on-basin", "0.2.0",
+     {"basin": "s3://my-bucket/basins/b1/", "start_date": "2020-01-01", "end_date": "2020-02-01"}),
+], ids=["simulation", "on-basin"])
+def test_each_branchs_realization_output_is_the_one_its_run_was_given(pipeline, version, inputs):
+    workflow = render(find_pipeline(ENTRIES, pipeline, version), ENTRIES, {**inputs, "chains": CHAINS},
+                      lambda image: None, name="job-1")
+    outputs = json.loads(workflow["metadata"]["annotations"]["hydrowf/outputs"])
+    assert {k: v for k, v in outputs.items() if k.startswith("realization")} == {
+        "realization_1": "chain-to-realization-1/realization", "realization_2": "chain-to-realization-2/realization"}
