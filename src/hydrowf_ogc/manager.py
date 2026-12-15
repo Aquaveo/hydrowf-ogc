@@ -1201,13 +1201,13 @@ class ArgoManager(BaseManager):
         me = caller.identity()[0]
         if mine and me is None:
             raise NeedsToken("owner=me needs a bearer token")
-        return datasources.data(self._entries(), base, type_id, me if mine else None)
+        return datasources.data(self._entries(), base, type_id, me if mine else None, self.bucket)
 
     def get_data(self, entry_id: str, version: str, base: str) -> dict:
         """One data source as published, with its links and, when it is kept here and downloads are on, its
         files (each linked through /data/.../files/{path}). NoData for one the caller may not use."""
         entry = datasources.find(self._entries(), entry_id, version)
-        answer = {**entry.model_dump(mode="json", exclude_none=True), **datasources.summary(entry, base)}
+        answer = {**entry.model_dump(mode="json", exclude_none=True), **datasources.summary(entry, base, self.bucket)}
         if entry.location is not None and self.presigner is not None:
             try:
                 answer["files"], answer["truncated"] = self._files().listing(entry, base)

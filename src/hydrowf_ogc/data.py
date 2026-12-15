@@ -64,16 +64,18 @@ def item_path(entry: DataSource) -> str:
     return f"stac/collections/{ogc_id(entry.type.id)}/items/{item_id(entry)}"
 
 
-def summary(entry: DataSource, base: str) -> dict:
+def summary(entry: DataSource, base: str, bucket: str | None = None) -> dict:
     """What /data says of an entry, with links to itself and, when it is public (so it has a period: the registry
-    refuses public data without one, and the catalog lists it), to its STAC Item."""
+    refuses public data without one, and the catalog lists it), to its STAC Item. Hosted data in `bucket` has
+    `s3`, its s3://<bucket>/<location>: what a run's file or directory input takes (a client can offer it)."""
     visibility = entry.visibility.value if isinstance(entry.visibility, Visibility) else entry.visibility
     links = [{"rel": "self", "type": "application/json", "href": f"{base}/{path_of(entry)}"}]
     if visibility == Visibility.PUBLIC.value:
         links.append({"rel": "item", "type": "application/geo+json", "href": f"{base}/{item_path(entry)}"})
     return {"id": entry.id, "version": entry.version, "title": entry.title, "description": entry.description,
             "type": {"id": entry.type.id, "version": entry.type.version}, "owner": entry.owner,
-            "visibility": visibility, "hosted": entry.location is not None, "links": links}
+            "visibility": visibility, "hosted": entry.location is not None, "links": links,
+            **({"s3": f"s3://{bucket}/{entry.location}"} if bucket and entry.location is not None else {})}
 
 
 def ordered(entries: list) -> list:
@@ -87,11 +89,12 @@ def datatypes(entries: list[Entry]) -> list[dict]:
              "storage": d.storage.model_dump(mode="json")} for d in ordered(found)]
 
 
-def data(entries: list[Entry], base: str, type_id: str | None = None, owner: str | None = None) -> list[dict]:
-    """The data sources among `entries`, of datatype `type_id` and owned by `owner` when given."""
+def data(entries: list[Entry], base: str, type_id: str | None = None, owner: str | None = None,
+         bucket: str | None = None) -> list[dict]:
+    """The data sources among `entries`, of datatype `type_id` and owned by `owner` when given (summary)."""
     found = [entry for entry in entries if isinstance(entry, DataSource)
              and (type_id is None or entry.type.id == type_id) and (owner is None or entry.owner == owner)]
-    return [summary(entry, base) for entry in ordered(found)]
+    return [summary(entry, base, bucket) for entry in ordered(found)]
 
 
 def hosted(entry: DataSource) -> DataSource:
