@@ -179,6 +179,13 @@ def test_a_summary_links_to_the_entry(client):
     assert (platform["owner"], platform["visibility"], platform["hosted"]) == ("tool-authors", "public", True)
 
 
+def test_hosted_data_has_the_s3_address_a_run_input_takes_and_external_data_none(client):
+    listed = {d["id"]: d for d in client.get("/ogc/data").json()["data"]}
+    assert listed["hydrowf/conus-region"]["s3"] == f"s3://my-bucket/{PLATFORM['location']}"
+    assert "s3" not in listed["bob/noaa"]
+    assert client.get("/ogc/data/hydrowf/conus-region/1.0.0").json()["s3"] == f"s3://my-bucket/{PLATFORM['location']}"
+
+
 def test_public_data_links_its_stac_item(client):              # test_catalog.py follows the link
     [platform] = [d for d in client.get("/ogc/data").json()["data"] if d["id"] == "hydrowf/conus-region"]
     [item] = [link for link in platform["links"] if link["rel"] == "item"]
