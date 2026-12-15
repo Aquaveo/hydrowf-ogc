@@ -3418,3 +3418,126 @@
     run: {step: run, output: ngen_run}
     cng: {step: convert, output: cng}
     realization: {step: run, output: realization}
+
+# 0.13.0 and on-basin 0.2.0: the realization output is the one each branch's run is given (chain-to-realization's),
+# not run's record of it, which is the same file here: one realization per branch on the canvas.
+- kind: pipeline
+  id: hydrowf/ngiab-simulation
+  version: 0.13.0
+  title: Cut the basin, prepare its data, build and run NextGen for each chosen model chain, convert each to
+    cloud-native files
+  inputs:
+  - name: feature
+    type: string
+  - name: start_date
+    type: string
+  - name: end_date
+    type: string
+  - name: hydrofabric
+    type: file
+    data: hydrowf/hydrofabric-gpkg
+  - name: hydrofabric_graph
+    type: file
+    data: hydrowf/hydrofabric-graph
+    optional: true
+    description: without it, the preprocessor builds the graph from the gpkg
+  - name: chains
+    type: config
+    many: true
+    schemas:
+    - {id: hydrowf/ngen-model-chain, version: 1.0.0}
+    description: 'the model chains: each is built into a realization and run on the same prepared folder, as its own
+      branch'
+  - name: configuration_name
+    type: string
+    default_from: chains
+    description: the name its results carry in TEEHR; left empty, each branch is named after its chain (with several,
+      leave it empty)
+  steps:
+  - name: subset
+    tool: {id: hydrowf/ngiab-subset, version: 0.1.0}
+    inputs:
+      feature: {input: feature}
+      hydrofabric: {input: hydrofabric}
+      hydrofabric_graph: {input: hydrofabric_graph}
+  - name: prepare-model-data
+    tool: {id: hydrowf/ngiab-model-data, version: 0.1.0}
+    inputs:
+      basin: {step: subset, output: basin}
+      start_date: {input: start_date}
+      end_date: {input: end_date}
+      models: {value: [sloth, nom, cfe, casam, snow17, sac-sma, lstm, lstm_rust, dhbv2]}
+  - name: chain-to-realization
+    tool: {id: hydrowf/ngen-realization-builder, version: 0.1.0}
+    for_each: chains
+    inputs:
+      chain: {input: chains}
+  - name: run
+    tool: {id: hydrowf/ngiab-run, version: 2.5.0}
+    inputs:
+      ngen_run: {step: prepare-model-data, output: ngen_run}
+      realization: {step: chain-to-realization, output: realization}
+  - name: convert
+    tool: {id: hydrowf/ngiab-to-cng, version: 0.7.0}
+    inputs:
+      ngen_run: {step: run, output: ngen_run}
+      configuration_name: {input: configuration_name}
+  outputs:
+    basin: {step: subset, output: basin}
+    run: {step: run, output: ngen_run}
+    cng: {step: convert, output: cng}
+    realization: {step: chain-to-realization, output: realization}
+
+- kind: pipeline
+  id: hydrowf/ngiab-simulation-on-basin
+  version: 0.2.0
+  title: Prepare a saved basin's data, build and run NextGen for each chosen model chain, convert each to cloud-native
+    files
+  inputs:
+  - name: basin
+    type: directory
+    data: hydrowf/ngen-basin
+    description: a basin cut earlier (ngiab-simulation's `basin`, kept and published), or one edited by hand
+  - name: start_date
+    type: string
+  - name: end_date
+    type: string
+  - name: chains
+    type: config
+    many: true
+    schemas:
+    - {id: hydrowf/ngen-model-chain, version: 1.0.0}
+    description: 'the model chains: each is built into a realization and run on the same prepared folder, as its own
+      branch'
+  - name: configuration_name
+    type: string
+    default_from: chains
+    description: the name its results carry in TEEHR; left empty, each branch is named after its chain (with several,
+      leave it empty)
+  steps:
+  - name: prepare-model-data
+    tool: {id: hydrowf/ngiab-model-data, version: 0.1.0}
+    inputs:
+      basin: {input: basin}
+      start_date: {input: start_date}
+      end_date: {input: end_date}
+      models: {value: [sloth, nom, cfe, casam, snow17, sac-sma, lstm, lstm_rust, dhbv2]}
+  - name: chain-to-realization
+    tool: {id: hydrowf/ngen-realization-builder, version: 0.1.0}
+    for_each: chains
+    inputs:
+      chain: {input: chains}
+  - name: run
+    tool: {id: hydrowf/ngiab-run, version: 2.5.0}
+    inputs:
+      ngen_run: {step: prepare-model-data, output: ngen_run}
+      realization: {step: chain-to-realization, output: realization}
+  - name: convert
+    tool: {id: hydrowf/ngiab-to-cng, version: 0.7.0}
+    inputs:
+      ngen_run: {step: run, output: ngen_run}
+      configuration_name: {input: configuration_name}
+  outputs:
+    run: {step: run, output: ngen_run}
+    cng: {step: convert, output: cng}
+    realization: {step: chain-to-realization, output: realization}
