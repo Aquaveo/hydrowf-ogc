@@ -2921,3 +2921,500 @@
     run: {step: run, output: ngen_run}
     cng: {step: to-cng, output: cng}
     realization: {step: run, output: realization}
+
+# ---- The preparation in two steps, one realization input (hydrowf-core docs/design/realization-builder.md 12).
+# `subset` cuts the basin and `prepare-model-data` gets its forcings and every model's files: both memoizable, so a
+# kept and published basin (or folder) makes later runs with the same inputs skip the step. ngiab-run 2.5.0 takes
+# the realization as one file: a saved config written as the file (its datatype names the schema), or the builder's.
+- kind: datatype
+  id: hydrowf/ngen-realization-file
+  version: 1.1.0
+  title: NextGen realization (one JSON file, without per-run keys)
+  storage: {driver: stac, format: other}
+  pattern: .+\.json
+  config_schema: {id: hydrowf/ngen-realization, version: 2.0.0}
+
+- kind: datatype
+  id: hydrowf/ngen-basin
+  version: 1.0.0
+  title: NGIAB basin (a run folder holding only the cut hydrofabric, config/<folder>_subset.gpkg)
+  storage: {driver: stac, format: other, archive: tgz}
+  holds: {kind: directory, name: ngen-run}
+
+- kind: tool
+  id: hydrowf/ngiab-subset
+  version: 0.1.0
+  title: Cut a basin from the hydrofabric (NGIAB preprocessor, -s)
+  image: ghcr.io/aquaveo/ngiab-preprocess@sha256:6a39edcb49f5bac72936b56b1dc3fa158caea0c08e09ec7b73b80b6c726e4f81
+  command: [cli]
+  env:
+    HOME: '{workdir}'
+  files:
+    .ngiab/hydrofabric/v2.2/no_update: ''
+  args: [--output_root, '{workdir}', -o, '{workdir}/ngen-run', -s, -i, '{feature}', --subset_type, '{subset_type}']
+  inputs:
+  - name: feature
+    type: string
+    pattern: (gage|cat|wb)-[0-9A-Za-z]+|[0-9]+
+    description: 'gage-01646500, or a catchment: cat-5173 (wb-5173 and 5173 mean the same)'
+  - name: subset_type
+    type: enum
+    symbols: [nexus, catchment]
+    default: nexus
+  - name: hydrofabric
+    type: file
+    data: hydrowf/hydrofabric-gpkg
+    path: .ngiab/hydrofabric/v2.2/conus_nextgen.gpkg
+  - name: hydrofabric_graph
+    type: file
+    data: hydrowf/hydrofabric-graph
+    optional: true
+    path: .ngiab/hydrofabric/v2.2/conus_igraph_network.gpickle
+  outputs:
+  - name: basin
+    type: directory
+    data: hydrowf/ngen-basin
+    path: ngen-run
+  memoizable: true
+  cpu: 1
+  ram_mb: 16384
+
+- kind: tool
+  id: hydrowf/ngiab-model-data
+  version: 0.1.0
+  title: Forcings and every model's files for a basin (NGIAB preprocessor, -f -r)
+  image: ghcr.io/aquaveo/ngiab-preprocess@sha256:6a39edcb49f5bac72936b56b1dc3fa158caea0c08e09ec7b73b80b6c726e4f81
+  command: [cli]
+  env:
+    HOME: '{workdir}'
+  files:
+    .ngiab/hydrofabric/v2.2/no_update: ''
+  network: true
+  # --vpu 01 only gets past the CLI's input check (it wants a feature or a VPU) and skips its upstream lookup:
+  # without -s nothing is cut, so any basin works, in any VPU
+  args:
+  - --output_root
+  - '{workdir}'
+  - --vpu
+  - '01'
+  - -o
+  - '{workdir}/ngen-run'
+  - -f
+  - -r
+  - --models
+  - '{models}'
+  - --start_date
+  - '{start_date}'
+  - --end_date
+  - '{end_date}'
+  - --source
+  - '{source}'
+  - when: nwm_gw
+    args: [--nwm_gw]
+  - --precip_max_gap
+  - '{precip_max_gap}'
+  inputs:
+  - name: basin
+    type: directory
+    data: hydrowf/ngen-basin
+    path: ngen-run
+  - name: start_date
+    type: string
+    pattern: '[0-9]{4}-[0-9]{2}-[0-9]{2}( [0-9]{2}:[0-9]{2})?'
+    description: 2017-10-01 or 2017-10-01 06:00
+  - name: end_date
+    type: string
+    pattern: '[0-9]{4}-[0-9]{2}-[0-9]{2}( [0-9]{2}:[0-9]{2})?'
+  - name: models
+    type: enum
+    many: true
+    symbols: [sloth, nom, cfe, casam, snow17, sac-sma, lstm, lstm_rust, dhbv2]
+    description: the models whose files to write; a realization runs any chain of them on the folder
+  - name: source
+    type: enum
+    symbols: [nwm, aorc]
+    default: nwm
+  - name: nwm_gw
+    type: boolean
+    default: false
+  - name: precip_max_gap
+    type: int
+    default: 6
+  outputs:
+  - name: ngen_run
+    type: directory
+    data: hydrowf/ngen-run
+    path: ngen-run
+  memoizable: true
+  cpu: 4
+  ram_mb: 16384
+
+- kind: tool
+  id: hydrowf/ngiab-run
+  version: 2.5.0
+  title: NextGen run (NGIAB)
+  image: awiciroh/ciroh-ngen-image@sha256:d5ee1a6c15c025f9be2f9ce140dd9cdc2e933bc30f531a41f180d45b15c8ab17
+  command:
+  - python3
+  args:
+  - '{workdir}/.hydrowf/ngiab_run.py'
+  - --write
+  - '{workdir}/realization.json'
+  - when: realization
+    args: [--realization, '{realization}']
+  - '{ngen_run}'
+  - auto
+  - '{cpu}'
+  - local
+  files:
+    .hydrowf/ngiab_run.py: |
+      """ngiab-run 2.5.0: with --realization (a file: a config written as one, or what an earlier step wrote), write the
+      run's realization from it (hydrowf/ngen-realization 1.0.0 or 2.0.0) and check it; with --write, save the realization about
+      to run, without its per-run keys, where the tool's `realization` output is collected; then run NGIAB's HelloNGEN.sh
+      as before. The realization holds the model setup (global.formulations, and with 2.0.0 catchments' own formulations);
+      time, global.forcing, output_root and routing come from the run folder's own realization, which matches its
+      forcings."""
+      import glob
+      import json
+      import os
+      import sqlite3
+      import sys
+      from contextlib import closing
+      from pathlib import Path
+
+      ID = "{" "{id}" "}"        # ngen's catchment placeholder, never written whole here: Argo would fill it
+
+
+      def fail(message):
+          sys.exit(f"ngiab-run: {message}")
+
+
+      def the_one(run_dir, pattern, what):
+          found = glob.glob(os.path.join(run_dir, "config", pattern))
+          if len(found) != 1:
+              fail(f"config/ should hold one {what} ({pattern}), not {len(found)}")
+          return found[0]
+
+
+      def modules(formulations):
+          """The formulations and a bmi_multi's modules (the schema allows no deeper nesting)."""
+          for formulation in formulations:
+              yield formulation
+              yield from formulation["params"].get("modules", [])
+
+
+      def library_readable(path):
+          """As ngen's AbstractCLibBmiAdapter on Linux: the path, else .so <-> .dylib, else the path + .so."""
+          base, ext = os.path.splitext(path)
+          other = {".so": base + ".dylib", ".dylib": base + ".so"}.get(ext, path + ".so")
+          return os.access(path, os.R_OK) or os.access(other, os.R_OK)
+
+
+      def catchments(run_dir):
+          gpkg = the_one(run_dir, "*.gpkg", "hydrofabric")
+          try:
+              with closing(sqlite3.connect(Path(gpkg).resolve().as_uri() + "?mode=ro", uri=True)) as db:
+                  return [row[0] for row in db.execute("SELECT divide_id FROM divides")]
+          except sqlite3.Error as err:
+              fail(f"can't read the catchments from {os.path.basename(gpkg)}: {err}")
+
+
+      def formulation_problems(formulations, run_dir, ids, where=""):
+          """What would stop `formulations` running; ids() gives the catchments they run in (read only if needed)."""
+          found = []
+          for formulation in modules(formulations):
+              params, name = formulation["params"], formulation["name"]
+              what = f"{where}{name} {params.get('model_type_name', '')}".strip()
+              library = params.get("library_file")
+              if library and not library_readable(os.path.join(run_dir, library)):      # ngen runs in the run folder
+                  found.append(f"{what}: library_file {library} doesn't exist in this image")
+              pattern = params.get("init_config", "")
+              if ID in pattern:
+                  some = ids()
+                  missing = [i for i in some if not os.path.isfile(os.path.join(run_dir, pattern.replace(ID, i)))]
+                  if missing:
+                      found.append(f"{what}: init_config {pattern} has no file for {len(missing)} of {len(some)} "
+                                   f"catchments, e.g. {pattern.replace(ID, missing[0])}")
+              elif pattern and not os.path.exists(os.path.join(run_dir, pattern)):     # exists: SLoTH's is /dev/null
+                  found.append(f"{what}: init_config {pattern} doesn't exist")
+              if name == "bmi_multi":
+                  outputs = [m["params"].get("main_output_variable") for m in params["modules"]]
+                  if params.get("main_output_variable") not in outputs:
+                      found.append(f"{where}bmi_multi: main_output_variable {params.get('main_output_variable')} isn't "
+                                   f"one of its modules' ({', '.join(map(str, outputs))})")
+          return found
+
+
+      def problems(realization, run_dir):
+          """What would stop the realization running here. ngen runs a catchment's own formulation (catchments) where
+          there is one and the global one everywhere else, so each is checked for the catchments it runs in."""
+          overrides = realization.get("catchments") or {}
+          every = catchments(run_dir) if overrides else None
+          found = []
+          if overrides:
+              known = set(every)
+              unknown = [c for c in overrides if c not in known]
+              if unknown:
+                  more = f" and {len(unknown) - 10} more" if len(unknown) > 10 else ""
+                  some = ", ".join(every[:5]) + (", ..." if len(every) > 5 else "")
+                  them = "catchment {} isn't" if len(unknown) == 1 else "catchments {} aren't"
+                  found.append(f"{them.format(', '.join(unknown[:10]) + more)} in this run's hydrofabric (its "
+                               f"{len(every)}: {some}); the config was made for another basin")
+              overrides = {c: o for c, o in overrides.items() if c in known}
+
+          def everywhere_else():
+              nonlocal every
+              every = catchments(run_dir) if every is None else every
+              return [i for i in every if i not in overrides]
+
+          found += formulation_problems(realization["global"]["formulations"], run_dir, everywhere_else)
+          for catchment, override in overrides.items():
+              found += formulation_problems(override["formulations"], run_dir, lambda c=catchment: [c], f"{catchment}: ")
+          return found
+
+
+      def read_json(path, what):
+          try:
+              with open(path) as f:
+                  return json.load(f)
+          except (OSError, ValueError) as err:
+              fail(f"can't read {what}: {err}")
+
+
+      def write_realization(run_dir, config_path):
+          target = the_one(run_dir, "*realization*.json", "realization")      # the one HelloNGEN.sh runs
+          name = os.path.relpath(target, run_dir)
+          folder = read_json(target, name)
+          missing = [key for key in ("time", "output_root") if key not in folder]
+          if not isinstance(folder.get("global"), dict) or "forcing" not in folder["global"]:
+              missing.append("global.forcing")
+          if missing:
+              fail(f"{name} has no {', '.join(missing)} to run the config with")
+          config = read_json(config_path, "the realization")
+          if not isinstance(config, dict) or not isinstance(config.get("global"), dict) \
+                  or not isinstance(config["global"].get("formulations"), list):
+              fail("the realization has no global.formulations to run")
+          try:                                        # a file isn't schema-checked as a config is: say, don't crash
+              realization = {"global": {**config["global"], "forcing": folder["global"]["forcing"]},
+                             **{key: folder[key] for key in ("time", "output_root", "routing") if key in folder},
+                             **({"catchments": {c: {**o, "forcing": folder["global"]["forcing"]}     # ngen wants one each
+                                                for c, o in config["catchments"].items()}} if config.get("catchments") else {})}
+              found = problems(realization, run_dir)
+          except (KeyError, TypeError, AttributeError) as err:
+              fail(f"the realization isn't one ngen can read: {type(err).__name__} {err}")
+          if found:
+              fail("the realization can't run here:\n  " + "\n  ".join(found))
+          with open(target, "w") as f:
+              json.dump(realization, f, indent=2)
+          print(f"ngiab-run: wrote {name} from the config", flush=True)        # flushed: exec drops Python's buffers
+          return realization
+
+
+      def portable(realization):
+          """The realization without the run folder's keys (time, forcing, output_root, routing): what a config holds."""
+          kept = {k: v for k, v in realization.items() if k not in ("time", "output_root", "routing")}
+          kept["global"] = {k: v for k, v in realization.get("global", {}).items() if k != "forcing"}
+          if isinstance(kept.get("catchments"), dict):
+              kept["catchments"] = {c: {k: v for k, v in o.items() if k != "forcing"} for c, o in kept["catchments"].items()}
+          return kept
+
+
+      if __name__ == "__main__":
+          args = sys.argv[1:]
+          out = None
+          if args[:1] == ["--write"]:
+              out, args = args[1], args[2:]
+          given = None
+          if args[:1] == ["--realization"]:
+              given, args = args[1], args[2:]
+          if given:
+              realization = write_realization(args[0], given)
+          else:                                       # the folder's own, as 2.1.1 ran it
+              target = the_one(args[0], "*realization*.json", "realization")
+              realization = read_json(target, os.path.relpath(target, args[0]))
+          if out:
+              with open(out, "w") as f:
+                  json.dump(portable(realization), f, indent=2)
+          os.execv("/ngen/HelloNGEN.sh", ["/ngen/HelloNGEN.sh", *args])
+  inputs:
+  - name: ngen_run
+    type: directory
+    data: hydrowf/ngen-run
+    path: ngen-run
+  - name: realization
+    type: file
+    data: hydrowf/ngen-realization-file
+    path: inputs/realization.json
+    optional: true
+    description: the model setup (an ngen realization without time, forcing, output_root or routing; catchments may have
+      their own formulations), a saved config or a file an earlier step wrote; without it, the run folder's own
+      realization runs
+  outputs:
+  - name: ngen_run
+    type: directory
+    data: hydrowf/ngen-run
+    path: ngen-run
+  - name: realization
+    type: file
+    data: hydrowf/ngen-realization-file
+    path: realization.json
+  cpu: 4
+  ram_mb: 4096
+
+# 0.12.0: 0.11.0's inputs; preprocess and models become subset and prepare-model-data (both memoizable), and run
+# takes each chain's realization as its one realization file. `basin` is an output so it can be kept and published.
+- kind: pipeline
+  id: hydrowf/ngiab-simulation
+  version: 0.12.0
+  title: Cut the basin, prepare its data, build and run NextGen for each chosen model chain, convert each to
+    cloud-native files
+  inputs:
+  - name: feature
+    type: string
+  - name: start_date
+    type: string
+  - name: end_date
+    type: string
+  - name: hydrofabric
+    type: file
+    data: hydrowf/hydrofabric-gpkg
+  - name: hydrofabric_graph
+    type: file
+    data: hydrowf/hydrofabric-graph
+    optional: true
+    description: without it, the preprocessor builds the graph from the gpkg
+  - name: chains
+    type: config
+    many: true
+    schemas:
+    - {id: hydrowf/ngen-model-chain, version: 1.0.0}
+    description: 'the model chains: each is built into a realization and run on the same prepared folder, as its own
+      branch'
+  - name: configuration_name
+    type: string
+    default_from: chains
+    description: the name its results carry in TEEHR; left empty, each branch is named after its chain (with several,
+      leave it empty)
+  steps:
+  - name: subset
+    tool: {id: hydrowf/ngiab-subset, version: 0.1.0}
+    inputs:
+      feature: {input: feature}
+      hydrofabric: {input: hydrofabric}
+      hydrofabric_graph: {input: hydrofabric_graph}
+  - name: prepare-model-data
+    tool: {id: hydrowf/ngiab-model-data, version: 0.1.0}
+    inputs:
+      basin: {step: subset, output: basin}
+      start_date: {input: start_date}
+      end_date: {input: end_date}
+      models: {value: [sloth, nom, cfe, casam, snow17, sac-sma, lstm, lstm_rust, dhbv2]}
+  - name: chain-to-realization
+    tool: {id: hydrowf/ngen-realization-builder, version: 0.1.0}
+    for_each: chains
+    inputs:
+      chain: {input: chains}
+  - name: run
+    tool: {id: hydrowf/ngiab-run, version: 2.5.0}
+    inputs:
+      ngen_run: {step: prepare-model-data, output: ngen_run}
+      realization: {step: chain-to-realization, output: realization}
+  - name: convert
+    tool: {id: hydrowf/ngiab-to-cng, version: 0.7.0}
+    inputs:
+      ngen_run: {step: run, output: ngen_run}
+      configuration_name: {input: configuration_name}
+  outputs:
+    basin: {step: subset, output: basin}
+    run: {step: run, output: ngen_run}
+    cng: {step: convert, output: cng}
+    realization: {step: run, output: realization}
+
+- kind: pipeline
+  id: hydrowf/ngiab-simulation-on-basin
+  version: 0.1.0
+  title: Prepare a saved basin's data, build and run NextGen for each chosen model chain, convert each to cloud-native
+    files
+  inputs:
+  - name: basin
+    type: directory
+    data: hydrowf/ngen-basin
+    description: a basin cut earlier (ngiab-simulation's `basin`, kept and published), or one edited by hand
+  - name: start_date
+    type: string
+  - name: end_date
+    type: string
+  - name: chains
+    type: config
+    many: true
+    schemas:
+    - {id: hydrowf/ngen-model-chain, version: 1.0.0}
+    description: 'the model chains: each is built into a realization and run on the same prepared folder, as its own
+      branch'
+  - name: configuration_name
+    type: string
+    default_from: chains
+    description: the name its results carry in TEEHR; left empty, each branch is named after its chain (with several,
+      leave it empty)
+  steps:
+  - name: prepare-model-data
+    tool: {id: hydrowf/ngiab-model-data, version: 0.1.0}
+    inputs:
+      basin: {input: basin}
+      start_date: {input: start_date}
+      end_date: {input: end_date}
+      models: {value: [sloth, nom, cfe, casam, snow17, sac-sma, lstm, lstm_rust, dhbv2]}
+  - name: chain-to-realization
+    tool: {id: hydrowf/ngen-realization-builder, version: 0.1.0}
+    for_each: chains
+    inputs:
+      chain: {input: chains}
+  - name: run
+    tool: {id: hydrowf/ngiab-run, version: 2.5.0}
+    inputs:
+      ngen_run: {step: prepare-model-data, output: ngen_run}
+      realization: {step: chain-to-realization, output: realization}
+  - name: convert
+    tool: {id: hydrowf/ngiab-to-cng, version: 0.7.0}
+    inputs:
+      ngen_run: {step: run, output: ngen_run}
+      configuration_name: {input: configuration_name}
+  outputs:
+    run: {step: run, output: ngen_run}
+    cng: {step: convert, output: cng}
+    realization: {step: run, output: realization}
+
+# 0.3.0: a realization config run on a saved folder through ngiab-run 2.5.0, written as its realization file
+# (ngen-realization-file 1.1.0 names schema 2.0.0, so only 2.0.0 configs: 1.0.0 ones follow 2.0.0, saved again as it).
+- kind: pipeline
+  id: hydrowf/ngiab-realization-run
+  version: 0.3.0
+  title: Run NextGen on a saved run folder with a realization config, convert to cloud-native files
+  inputs:
+  - name: ngen_run
+    type: directory
+    data: hydrowf/ngen-run
+    description: 'a preprocessed run folder: its forcings, catchment files and dates are used as they are'
+  - name: realization
+    type: config
+    schemas:
+    - {id: hydrowf/ngen-realization, version: 2.0.0}
+    description: the model setup; its init_config files must be in the run folder
+  - name: configuration_name
+    type: string
+    default: ngiab
+  steps:
+  - name: run
+    tool: {id: hydrowf/ngiab-run, version: 2.5.0}
+    inputs:
+      ngen_run: {input: ngen_run}
+      realization: {input: realization}
+  - name: convert
+    tool: {id: hydrowf/ngiab-to-cng, version: 0.7.0}
+    inputs:
+      ngen_run: {step: run, output: ngen_run}
+      configuration_name: {input: configuration_name}
+  outputs:
+    run: {step: run, output: ngen_run}
+    cng: {step: convert, output: cng}
+    realization: {step: run, output: realization}
