@@ -2616,6 +2616,450 @@
   cpu: 1
   ram_mb: 2048
 
+# A model catalog names, for one NGIAB image, every chain model's BMI inputs and outputs with their units, the forcing
+# variables, and which units ngen converts into each other (hydrowf-core design module-connections.md 3.2). The
+# realization builder checks a chain's connections against it, and people look names up in it.
+- kind: schema
+  id: hydrowf/ngen-model-catalog
+  version: 1.0.0
+  title: NextGen model catalog
+  json_schema:
+    $schema: https://json-schema.org/draft/2020-12/schema
+    title: NextGen model catalog
+    description: one NGIAB image's models, by their model chain names, with their BMI inputs and outputs
+    type: object
+    required: [image, forcing, models, units]
+    additionalProperties: false
+    $defs:
+      names: {type: object, additionalProperties: {type: string}, description: a BMI variable's name -> its units}
+    properties:
+      image: {type: string, description: the NGIAB image the names were read from, by digest}
+      forcing: {$ref: '#/$defs/names', description: the forcing variables a run folder offers -> their units}
+      models:
+        type: object
+        additionalProperties:
+          type: object
+          required: [source, inputs, outputs]
+          additionalProperties: false
+          properties:
+            source: {enum: [probed, written], description: asked of the model in the image, or written from its source}
+            inputs: {$ref: '#/$defs/names'}
+            outputs: {$ref: '#/$defs/names'}
+      units:
+        type: object
+        description: each unit string -> its group (units in a group convert into each other), or null if UDUNITS
+          can't read it
+        additionalProperties: {type: [string, 'null']}
+
+# Written by tools/ngen-catalog/probe.py in the image ngiab-run runs, on the gage-01031510 basin's run folder.
+- kind: config
+  id: hydrowf/ngiab-models-catalog
+  version: 1.0.0
+  title: NGIAB models catalog (the models' BMI inputs and outputs)
+  visibility: public
+  type: {id: hydrowf/ngen-model-catalog, version: 1.0.0}
+  value:
+    image: awiciroh/ciroh-ngen-image@sha256:d5ee1a6c15c025f9be2f9ce140dd9cdc2e933bc30f531a41f180d45b15c8ab17
+    forcing:
+      VGRD_10maboveground: m s-1
+      SPFH_2maboveground: kg kg-1
+      precip_rate: mm s^-1
+      UGRD_10maboveground: m s-1
+      DSWRF_surface: W m-2
+      TMP_2maboveground: K
+      DLWRF_surface: W m-2
+      PRES_surface: Pa
+      APCP_surface: mm h^-1
+      atmosphere_air_water~vapor__relative_saturation: ''
+      atmosphere_water__liquid_equivalent_precipitation_rate: ''
+      atmosphere_water__rainfall_volume_flux: ''
+      land_surface_air__pressure: ''
+      land_surface_air__temperature: ''
+      land_surface_radiation~incoming~longwave__energy_flux: ''
+      land_surface_radiation~incoming~shortwave__energy_flux: ''
+      land_surface_wind__x_component_of_velocity: ''
+      land_surface_wind__y_component_of_velocity: ''
+    models:
+      sloth:
+        source: written
+        inputs: {}
+        outputs:
+          sloth_ice_fraction_schaake: m
+          sloth_ice_fraction_xinanjiang: '1'
+          sloth_soil_moisture_profile: '1'
+          sloth_soil_temperature_profile: K
+          sloth_soil_storage: m
+          sloth_soil_storage_change: m
+          sloth_num_wetting_fronts: '1'
+          sloth_soil_moisture_wetting_fronts: '1'
+          sloth_soil_depth_wetting_fronts: m
+          sloth_Qb_topmodel: m h^-1
+          sloth_Qv_topmodel: m h^-1
+          sloth_global_deficit: m
+          sloth_pet: m s-1
+          sloth_ground_temperature: K
+      nom:
+        source: probed
+        inputs:
+          SFCPRS: Pa
+          SFCTMP: K
+          SOLDN: W/m2
+          LWDN: W/m2
+          UU: m/s
+          VV: m/s
+          Q2: kg/kg
+          PRCPNONC: mm/s
+        outputs:
+          QINSUR: m/s
+          ETRAN: mm
+          QSEVA: mm/s
+          EVAPOTRANS: m/s
+          TG: K
+          SNEQV: mm
+          TGS: K
+          ACSNOM: mm
+          SNOWT_AVG: K
+          ISNOW: unitless
+          QRAIN: mm/s
+          FSNO: unitless
+          SNOWH: m
+          SNLIQ: mm
+          QSNOW: mm/s
+          ECAN: mm
+          GH: W/m2
+          TRAD: K
+          FSA: W/m2
+          CMC: mm
+          LH: W/m2
+          FIRA: W/m2
+          FSH: W/m2
+      cfe:
+        source: probed
+        inputs:
+          atmosphere_water__liquid_equivalent_precipitation_rate: mm h-1
+          water_potential_evaporation_flux: m s-1
+          ice_fraction_schaake: m
+          ice_fraction_xinanjiang: none
+          soil_moisture_profile: none
+        outputs:
+          RAIN_RATE: m
+          GIUH_RUNOFF: m
+          INFILTRATION_EXCESS: m
+          DIRECT_RUNOFF: m
+          NASH_LATERAL_RUNOFF: m
+          DEEP_GW_TO_CHANNEL_FLUX: m
+          SOIL_TO_GW_FLUX: m
+          Q_OUT: m
+          POTENTIAL_ET: m
+          ACTUAL_ET: m
+          GW_STORAGE: m
+          SOIL_STORAGE: m
+          SOIL_STORAGE_CHANGE: m
+          SURF_RUNOFF_SCHEME: none
+          NWM_PONDED_DEPTH: m
+      casam:
+        source: written
+        inputs:
+          precipitation_rate: mm h^-1
+          potential_evapotranspiration_rate: mm h^-1
+          soil_temperature_profile: K
+        outputs:
+          soil_moisture_wetting_fronts: none
+          soil_depth_layers: m
+          soil_depth_wetting_fronts: m
+          soil_num_wetting_fronts: none
+          precipitation: m
+          potential_evapotranspiration: m
+          actual_evapotranspiration: m
+          surface_runoff: m
+          giuh_runoff: m
+          soil_storage: m
+          total_discharge: m
+          infiltration: m
+          percolation: m
+          conceptual_reservoir_to_stream_discharge: m
+          mass_balance: m
+      snow17:
+        source: probed
+        inputs:
+          tair: degC
+          precip: mm/s
+        outputs:
+          precip_scf: mm/s
+          sneqv: mm
+          snowh: mm
+          raim: mm/s
+      sac-sma:
+        source: probed
+        inputs:
+          tair: degC
+          precip: mm/s
+          pet: mm/s
+        outputs:
+          qs: mm
+          qg: mm
+          tci: m
+          eta: mm
+          roimp: mm
+          sdro: mm
+          ssur: mm
+          sif: mm
+          bfs: mm
+          bfp: mm
+          bfncc: mm
+      lstm:
+        source: probed
+        inputs:
+          land_surface_radiation~incoming~longwave__energy_flux: W m-2
+          land_surface_air__pressure: Pa
+          atmosphere_air_water~vapor__relative_saturation: kg kg-1
+          atmosphere_water__liquid_equivalent_precipitation_rate: mm h-1
+          land_surface_radiation~incoming~shortwave__energy_flux: W m-2
+          land_surface_air__temperature: degK
+          land_surface_wind__x_component_of_velocity: m s-1
+          land_surface_wind__y_component_of_velocity: m s-1
+        outputs:
+          land_surface_water__runoff_volume_flux: m3 s-1
+          land_surface_water__runoff_depth: m
+      lstm_rust:
+        source: probed
+        inputs:
+          atmosphere_water__liquid_equivalent_precipitation_rate: mm h-1
+          land_surface_air__temperature: degK
+          land_surface_radiation~incoming~longwave__energy_flux: W m-2
+          land_surface_air__pressure: Pa
+          atmosphere_air_water~vapor__relative_saturation: kg kg-1
+          land_surface_radiation~incoming~shortwave__energy_flux: W m-2
+          land_surface_wind__x_component_of_velocity: m s-1
+          land_surface_wind__y_component_of_velocity: m s-1
+        outputs:
+          land_surface_water__runoff_volume_flux: m3 s-1
+          land_surface_water__runoff_depth: m
+      dhbv2:
+        source: probed
+        inputs:
+          atmosphere_water__liquid_equivalent_precipitation_rate: mm h-1
+          land_surface_air__temperature: degC
+          atmosphere_air_water~vapor__relative_saturation: g g-1
+          land_surface_radiation~incoming~longwave__energy_flux: W m-2
+          land_surface_radiation~incoming~shortwave__energy_flux: W m-2
+          land_surface_air__pressure: Pa
+          land_surface_wind__x_component_of_velocity: m s-1
+          land_surface_wind__y_component_of_velocity: m s-1
+        outputs:
+          land_surface_water__runoff_volume_flux: m h-1
+    units:
+      '1': '1'
+      K: K
+      Pa: Pa
+      W m-2: W m-2
+      W/m2: W m-2
+      degC: K
+      degK: K
+      g g-1: '1'
+      kg kg-1: '1'
+      kg/kg: '1'
+      m: m
+      m h-1: m h-1
+      m h^-1: m h-1
+      m s-1: m h-1
+      m/s: m h-1
+      m3 s-1: m3 s-1
+      mm: m
+      mm h-1: m h-1
+      mm h^-1: m h-1
+      mm s^-1: m h-1
+      mm/s: m h-1
+      none: null
+      unitless: null
+
+# 1.1.0: connections override the builder's default wiring, one per line.
+- kind: schema
+  id: hydrowf/ngen-model-chain
+  version: 1.1.0
+  title: NextGen model chain
+  json_schema:
+    $schema: https://json-schema.org/draft/2020-12/schema
+    title: NextGen model chain
+    description: the models a realization runs, in order, and how their inputs connect; ngen-build-realization wires
+      them as ngiab-models does, then applies the connections
+    type: object
+    required: [models]
+    additionalProperties: false
+    properties:
+      models:
+        type: array
+        description: the models, in the order they run; the last one's output is routed
+        minItems: 1
+        maxItems: 9
+        items: {enum: [sloth, nom, cfe, casam, snow17, sac-sma, lstm, lstm_rust, dhbv2]}
+      connections:
+        type: array
+        description: 'what feeds an input instead of the default, one per line: "<model>.<input> <- <model>.<output>"
+          or "<model>.<input> <- forcing.<variable>"; the names are in the model catalog (hydrowf/ngiab-models-catalog)'
+        maxItems: 64
+        items:
+          type: string
+          pattern: '^[a-z0-9_-]+\.[A-Za-z0-9_~]+ <- [a-z0-9_-]+\.[A-Za-z0-9_~]+$'
+
+# 0.2.0: takes the model catalog, and applies a 1.1.0 chain's connections after checking them against it.
+- kind: tool
+  id: hydrowf/ngen-realization-builder
+  version: 0.2.0
+  title: Build a NextGen realization from a model chain (the NGIAB preprocessor's own code), with its connections
+  image: ghcr.io/aquaveo/ngiab-preprocess@sha256:6a39edcb49f5bac72936b56b1dc3fa158caea0c08e09ec7b73b80b6c726e4f81
+  command: [python3]
+  env:
+    HOME: '{workdir}'
+  args: ['{workdir}/.hydrowf/build_realization.py', '{chain}', '{catalog}', '{workdir}/realization.json']
+  files:
+    .hydrowf/build_realization.py: |
+      """ngen-realization-builder 0.2.0: a model chain (hydrowf/ngen-model-chain 1.0.0 or 1.1.0) in, a portable NextGen
+      realization out. The NGIAB preprocessor's own code (data_processing.create_realization) builds it as 0.1.0 does; then
+      each of the chain's connections ("<model>.<input> <- <source>.<name>") replaces that input's entry in its module's
+      variables_names_map, checked against the model catalog (hydrowf/ngen-model-catalog) first, since ngen runs a
+      misspelt input as if it weren't there and passes values whose units it can't convert as they are (hydrowf-core
+      design module-connections.md). Every problem fails the step, all of them listed; a source that runs later in the
+      chain is allowed and logged, as ngen hands it the value of the time step before."""
+      import json
+      import re
+      import sys
+      import tempfile
+      from datetime import datetime
+      from pathlib import Path
+
+      from data_processing.create_realization import ALL_SLOTH_MODEL_PARAMS, create_modular_realization, validate_models
+      from data_processing.file_paths import FilePaths
+
+      LINE = re.compile(r"([a-z0-9_-]+)\.([A-Za-z0-9_~]+) <- ([a-z0-9_-]+)\.([A-Za-z0-9_~]+)")
+
+
+      def fail(message):
+          sys.exit(f"ngen-realization-builder: {message}")
+
+
+      def build(models):
+          try:
+              warnings = validate_models(models, routing=True)
+          except ValueError as err:                  # no models, or one upstream doesn't know
+              fail(str(err))
+          if warnings:
+              fail("the chain can't run: " + "; ".join(warnings))
+          with tempfile.TemporaryDirectory() as tmp:
+              folder = str(Path(tmp) / "chain")      # absolute: a bare name lands inside upstream's install
+              config = FilePaths(folder).config_dir
+              config.mkdir(parents=True)              # upstream writes into it without making it
+              create_modular_realization(folder, datetime(2000, 1, 1), datetime(2000, 1, 2), models, routing=True,
+                                         gage_id=None)     # no gage: calibrated parameters are calibration's business
+              realization = json.loads((config / "realization.json").read_text())
+          for key in ("time", "output_root", "routing"):
+              realization.pop(key, None)
+          realization["global"].pop("forcing", None)
+          return realization
+
+
+      def units_problem(wanted, given, groups):
+          """Why a value in `given` units can't feed an input that wants `wanted` units, or None when ngen can pass it:
+          groups maps each unit string the catalog knows to its group (units in one group convert into each other), or to
+          None when UDUNITS can't read it; a unit string missing from groups is one the catalog gives no units for."""
+          want, have = groups.get(wanted), groups.get(given)
+          if want and have and want != have:
+              return f'units "{given}" don\'t convert into "{wanted}": ngen would pass the values as they are'
+          return None
+
+
+      def check(line, models, catalog):
+          """A connection's (model, input, source, source name, note), or the problem with it (a str)."""
+          match = LINE.fullmatch(line)
+          if not match:
+              return "isn't <model>.<input> <- <source>.<name>"
+          model, put, source, name = match.groups()
+          if model not in models:
+              return f"{model} isn't in the chain ({', '.join(models)})"
+          inputs = catalog["models"][model]["inputs"]
+          if put not in inputs:
+              return f'{model} has no input "{put}" (its inputs: {", ".join(inputs)})'
+          note = None
+          if source == "forcing":
+              if name not in catalog["forcing"]:
+                  return f'"{name}" isn\'t a forcing variable ({", ".join(catalog["forcing"])})'
+              given = catalog["forcing"][name]
+          else:
+              if source not in models or source == model:
+                  return f"{source} isn't another model in the chain"
+              outputs = catalog["models"][source]["outputs"]
+              if name not in outputs:
+                  return f'{source} has no output "{name}" (its outputs: {", ".join(outputs)})'
+              twins = [m for m in models if m != source and name in catalog["models"][m]["outputs"]]
+              if twins:                                # ngen finds a source by its name alone
+                  return f'{", ".join(twins)} also output "{name}": ngen can\'t tell them apart'
+              given = outputs[name]
+              if models.index(source) > models.index(model):
+                  note = f"{model}.{put} reads {source}.{name} from the time step before (feedback)"
+          problem = units_problem(inputs[put], given, catalog["units"])
+          return problem or (model, put, source, name, note)
+
+
+      def connect(realization, models, connections, catalog):
+          """Apply the connections to the realization's modules (one per model, in the chain's order), or fail listing
+          every problem; then give SLoTH the constants the modules now read from it, as upstream does."""
+          modules = realization["global"]["formulations"][0]["params"]["modules"]
+          problems, done, notes = [], {}, []
+          for n, line in enumerate(connections, 1):
+              found = check(line, models, catalog)
+              if isinstance(found, str):
+                  problems.append(f"line {n}: {found}")
+                  continue
+              model, put, source, name, note = found
+              if (model, put) in done:
+                  problems.append(f"line {n}: {model}.{put} is already connected on line {done[model, put]}")
+                  continue
+              done[model, put] = n
+              if source != "forcing":            # a module that renames an output offers it under the new name
+                  name = (modules[models.index(source)]["params"].get("variables_names_map") or {}).get(name, name)
+              params = modules[models.index(model)]["params"]
+              params["variables_names_map"] = {**(params.get("variables_names_map") or {}), put: name}
+              notes += [note] if note else []
+          if problems:
+              fail("the connections can't be used:\n  " + "\n  ".join(problems))
+          if "sloth" in models:
+              constants = {v + ALL_SLOTH_MODEL_PARAMS[v]: 0.0 for m in modules
+                           for v in (m["params"].get("variables_names_map") or {}).values() if v in ALL_SLOTH_MODEL_PARAMS}
+              modules[models.index("sloth")]["params"]["model_params"] = (
+                  constants or {"sloth_dummy_param(1,double,1,node)": 0.0})   # upstream's: SLoTH needs one
+          return notes
+
+
+      if __name__ == "__main__":
+          chain, catalog, out = sys.argv[1:4]
+          chain = json.loads(Path(chain).read_text())
+          models = chain["models"]
+          realization = build(models)
+          notes = connect(realization, models, chain["connections"], json.loads(Path(catalog).read_text())) \
+              if chain.get("connections") else []
+          Path(out).write_text(json.dumps(realization, indent=2))
+          print(f"ngen-realization-builder: built {' -> '.join(models)}", flush=True)
+          for note in notes:
+              print(f"ngen-realization-builder: {note}", flush=True)
+  inputs:
+  - name: chain
+    type: config
+    schemas:
+    - {id: hydrowf/ngen-model-chain, version: 1.0.0}
+    - {id: hydrowf/ngen-model-chain, version: 1.1.0}
+  - name: catalog
+    type: config
+    schemas:
+    - {id: hydrowf/ngen-model-catalog, version: 1.0.0}
+  outputs:
+  - name: realization
+    type: file
+    data: hydrowf/ngen-realization-file
+    path: realization.json
+  memoizable: true
+  cpu: 1
+  ram_mb: 2048
+
 # 2.4.0: the realization can come from a file an earlier step wrote (realization_file) instead of a config, and
 # the realization about to run is always saved, without its per-run keys, as the `realization` output. With
 # neither, the folder must hold one readable realization (2.1.1 handed it to HelloNGEN.sh unread).
