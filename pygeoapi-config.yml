@@ -1,5 +1,6 @@
-# pygeoapi on the local kind cluster (hydrowf-deploy/local): Argo at https://localhost:2746,
-# RustFS (S3) at http://localhost:9000. Development only: self-signed Argo certificate. Served by
+# pygeoapi with Argo at https://localhost:2746 and S3 at http://localhost:9000, the minimum to start the service.
+# For the whole local platform (registry, keys, uploads, step-key vendor) use hydrowf-deploy's
+# local/pygeoapi-config.yml and local/run-ogc.sh instead. Development only: self-signed Argo certificate. Served by
 # hydrowf-ogc (docs/ogc.md): every job belongs to the bearer token's user, which the service hands to
 # ArgoManager. Under plain `pygeoapi serve` there is no caller, so the catalogue works but job and
 # execute routes refuse (500, NoCaller).
