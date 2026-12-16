@@ -1,6 +1,8 @@
-"""hydrowf_ogc.app, the service: the shipped pygeoapi config on Starlette, with a fake Argo and stub keys."""
+"""hydrowf_ogc.app, the service: the shipped pygeoapi config on Starlette, with a fake Argo and stub keys, and one
+process from the test entries (the shipped config has none: its processes come from a registry)."""
 import asyncio
 import json
+import tempfile
 import time
 from pathlib import Path
 
@@ -19,7 +21,22 @@ from hydrowf_core import auth
 from hydrowf_ogc import app as service, caller
 
 REPO = Path(__file__).parents[1]
-CONFIG = REPO / "pygeoapi-config.yml"
+SHIPPED_CONFIG = REPO / "pygeoapi-config.yml"
+ENTRIES_FILE = Path(__file__).parent / "fixtures" / "entries.yaml"      # the test entries
+
+
+def test_config():
+    """The shipped config with one process, hydrowf:ngiab-simulation@0.1.0, read from HYDROWF_REGISTRY."""
+    config = yaml.safe_load(SHIPPED_CONFIG.read_text())
+    config["resources"] = {"hydrowf:ngiab-simulation": {"type": "process", "processor": {
+        "name": "hydrowf_ogc.processor.PipelineProcessor", "registry": "${HYDROWF_REGISTRY}",
+        "pipeline": {"id": "hydrowf/ngiab-simulation", "version": "0.1.0"}}}}
+    path = Path(tempfile.mkdtemp()) / "pygeoapi-config.yml"
+    path.write_text(yaml.safe_dump(config))
+    return path
+
+
+CONFIG = test_config()
 URL = "http://testserver/ogc"
 
 ISSUER = "https://keycloak.test/realms/hydrowf"
@@ -59,7 +76,7 @@ def client(runtime, monkeypatch):
     """The service as app_from_env builds it from the shipped config, with bearer tokens on."""
     monkeypatch.setenv("PYGEOAPI_CONFIG", str(CONFIG))
     monkeypatch.setenv("PYGEOAPI_SERVER_URL", URL)
-    monkeypatch.setenv("HYDROWF_REGISTRY", str(REPO / "registry" / "entries.yaml"))
+    monkeypatch.setenv("HYDROWF_REGISTRY", str(ENTRIES_FILE))
     config = get_config()
     config["server"]["manager"]["runtime"] = runtime              # ArgoManager takes a runtime from its config
     openapi = yaml.safe_load(generate_openapi_document(CONFIG, "yaml"))
@@ -295,7 +312,7 @@ def test_a_bad_token_gets_the_invalid_token_challenge(client):
 def test_the_openapi_document_names_the_running_url(monkeypatch):
     monkeypatch.setenv("PYGEOAPI_CONFIG", str(CONFIG))
     monkeypatch.setenv("PYGEOAPI_SERVER_URL", "https://hydrowf.example/ogc")
-    monkeypatch.setenv("HYDROWF_REGISTRY", str(REPO / "registry" / "entries.yaml"))
+    monkeypatch.setenv("HYDROWF_REGISTRY", str(ENTRIES_FILE))
     monkeypatch.delenv("HYDROWF_OIDC_ISSUER", raising=False)
     app = service.app_from_env()
     assert app.state.api.openapi["servers"][0]["url"] == "https://hydrowf.example/ogc"

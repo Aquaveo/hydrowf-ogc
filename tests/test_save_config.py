@@ -7,11 +7,11 @@ from botocore.exceptions import ClientError, EndpointConnectionError
 from hera.exceptions import NotFound
 from pygeoapi.process.base import JobNotFoundError
 from starlette.testclient import TestClient
-from test_app import AUDIENCE, ISSUER, URL, StubKeys, token
+from test_app import AUDIENCE, ENTRIES_FILE, ISSUER, StubKeys, URL, token
 from test_caller_pipelines import TokenRegistry
 from test_manager import ME, SOMEONE
 from test_publish import DONE, LABELS, FakePublisher, publishing
-from test_registry_processes import CONFIG, REPO
+from test_registry_processes import CONFIG
 from test_user_space import StepRuntime
 
 from hydrowf_core.adapters.argo_runtime import RunStatus
@@ -217,7 +217,7 @@ def http(monkeypatch):
     from pygeoapi.openapi import get_oas
     monkeypatch.setenv("PYGEOAPI_CONFIG", str(CONFIG))
     monkeypatch.setenv("PYGEOAPI_SERVER_URL", URL)
-    monkeypatch.setenv("HYDROWF_REGISTRY", str(REPO / "registry" / "entries.yaml"))
+    monkeypatch.setenv("HYDROWF_REGISTRY", str(ENTRIES_FILE))
     monkeypatch.delenv("HYDROWF_REGISTRY_URL", raising=False)
     config = get_config()
     config["server"]["manager"].update(runtime=StepRuntime([dataclasses.replace(RUN, labels=LABELS)],

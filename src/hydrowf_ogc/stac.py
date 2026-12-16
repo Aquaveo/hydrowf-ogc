@@ -9,14 +9,14 @@ The manifest, as far as Items read it (anything else in it is the tool's own and
 
     {
       "manifest_version": "0.2",
-      "tool": {"name": "ngiab-to-cng", "version": "0.2.0"},          # optional
+      "tool": {"name": "to-parquet", "version": "0.2.0"},            # optional
       "run_id": "...", "created_at": "2026-11-20T16:00:00+00:00",   # optional
       "bbox": [-71.3, 44.9, -70.9, 45.2],                           # optional: WGS84 lon/lat, west <= east
       "start_datetime": "...", "end_datetime": "...",               # optional, both or neither
-      "inputs": [{"path": "config/realization.json", "sha256": "..."}],
-      "properties": {"ngen:models": ["SNOW17", "NoahOWP", "bmi_fortran_sac"]},   # optional, manifest 0.6
+      "inputs": [{"path": "config/settings.json", "sha256": "..."}],
+      "properties": {"model:components": ["snow", "soil", "routing"]},          # optional, manifest 0.6
       "outputs": [{"path": "timeseries/catchment.parquet", "format": "parquet",
-                   "schema": "teehr.secondary_timeseries@0.8.0"}, ...]
+                   "schema": "example.timeseries@1.0.0"}, ...]
     }
 
 Each output is an asset, keyed by its path below the directory. A path is a plain relative key (the

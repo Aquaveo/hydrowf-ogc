@@ -331,10 +331,10 @@ workflow's `hydrowf/step-keys` annotation: like `hydrowf/reads`, which the step-
 it is trusted as written, so whoever may edit workflows in the cluster (this service, and cluster admins) is
 inside the trust boundary. A forged key would let published bytes stand in for that step in other users' runs.
 
-No tool in `registry/entries.yaml` is memoizable yet. An entry version never changes, so marking one is a new
-version (and a new version of each pipeline using it), and its image must be pinned by digest (nothing checks
-it yet): the key names the tool by id@version, trusting its image not to change. `ngiab-to-cng` can't be one
-(it writes the run's id, `{run}`, into its output), so nothing downstream of its `cng` output has a key either.
+A tool is memoizable when its entry says `memoizable: true`. An entry version never changes, so marking one is a
+new version (and a new version of each pipeline using it), and its image must be pinned by digest (nothing checks
+it yet): the key names the tool by id@version, trusting its image not to change. A tool that writes the run's id
+(`{run}`) into its output can't be one, so nothing downstream of that output has a key either.
 
 ## Publishing a kept output
 
@@ -638,8 +638,8 @@ seen rather than leaving files behind unnoticed.
 Each step reserves its tool's `cpu` and `ram_mb` (requests), and its memory is capped there
 (limits): a step that outgrows `ram_mb` is OOMKilled and fails alone, instead of running the node
 out of memory under other users' steps. CPU is not capped, so a step may use idle cores; when cores
-are short, Kubernetes shares them by request. Raise a tool's `ram_mb` in `registry/entries.yaml` if
-its step is OOMKilled.
+are short, Kubernetes shares them by request. If a step is OOMKilled, publish a new version of its tool with a
+higher `ram_mb`.
 
 Peaks measured on kind (calibration of gage-01031510, 2 years, 3 iterations; cgroup `memory.peak`,
 so lower bounds for bigger domains):

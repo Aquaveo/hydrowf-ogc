@@ -4,8 +4,9 @@ The hydrowf service that runs pipelines for users: the OGC API - Processes (`/og
 Starlette with Keycloak bearer tokens, on top of [hydrowf-core](https://github.com/Aquaveo/hydrowf-core).
 Clients list the pipelines, run one (an Argo workflow), follow it, download its results and dismiss it;
 every job belongs to its caller. The pipelines come from
-[hydrowf-registry](https://github.com/Aquaveo/hydrowf-registry), or from [registry/entries.yaml](registry/entries.yaml)
-without one. How to run it, its rules and what was verified: [docs/ogc.md](docs/ogc.md). The image is
+[hydrowf-registry](https://github.com/Aquaveo/hydrowf-registry), or, without one, from an entries file listed in the
+pygeoapi config. The service knows no model: the entries a dev registry starts with, and their tests, are in
+[hydrowf-tools](https://github.com/Aquaveo/hydrowf-tools) (hydrowf-core design `model-content-in-tools.md`). How to run it, its rules and what was verified: [docs/ogc.md](docs/ogc.md). The image is
 built by the [Dockerfile](Dockerfile).
 
 hydrowf-core holds the entry models (tools, data, pipelines) and the Argo adapter: `render()` writes an

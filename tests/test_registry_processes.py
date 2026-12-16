@@ -1,7 +1,7 @@
 """Processes from hydrowf-registry (RemoteRegistry, ArgoManager in registry mode), with a fake registry.
 
-The fake serves what the registry's GET /entries returns: the public entries' JSON. Here, the shipped
-registry/entries.yaml, published public.
+The fake serves what the registry's GET /entries returns: the public entries' JSON. Here, the test entries
+(fixtures/entries.yaml), published public.
 """
 import copy
 import json
@@ -16,7 +16,7 @@ from pygeoapi.config import get_config
 from pygeoapi.openapi import get_oas
 from starlette.testclient import TestClient
 from test_manager import CNG, INPUTS, MANIFEST, MANIFEST_KEY, ME, SIMULATED, FakeRuntime, presigner_reading
-from test_app import AUDIENCE, ISSUER, URL, StubKeys, token
+from test_app import AUDIENCE, ENTRIES_FILE, ISSUER, StubKeys, URL, token
 
 from hydrowf_core.auth import BearerAuth
 from hydrowf_core.models import ENTRIES
@@ -27,20 +27,20 @@ from hydrowf_ogc.registry import RegistryError, RemoteRegistry, fetch_entries
 
 REPO = Path(__file__).parents[1]
 CONFIG = REPO / "pygeoapi-config.yml"
-SHIPPED = [{**entry.model_dump(mode="json"), "visibility": "public"}
-           for entry in ENTRIES.validate_python(yaml.safe_load((REPO / "registry" / "entries.yaml").read_text()))]
+SERVED = [{**entry.model_dump(mode="json"), "visibility": "public"} for entry in
+          ENTRIES.validate_python(yaml.safe_load((Path(__file__).parent / "fixtures" / "entries.yaml").read_text()))]
 SIM_ID = "hydrowf/ngiab-simulation"      # the entry
 SIM = "hydrowf:ngiab-simulation"         # its process id (one URL path segment)
-NEW = "9.0.0"                          # a version the shipped registry doesn't have: what a test publishes
+NEW = "9.0.0"                          # a version the served entries don't have: what a test publishes
 
 
 def latest(id):
-    """The newest version of `id` in the shipped registry."""
-    return max((b["version"] for b in SHIPPED if b["id"] == id), key=lambda v: tuple(map(int, v.split("."))))
+    """The newest version of `id` in the served entries."""
+    return max((b["version"] for b in SERVED if b["id"] == id), key=lambda v: tuple(map(int, v.split("."))))
 
 
 def body(id, version=None):
-    found = next(b for b in SHIPPED if b["id"] == id)
+    found = next(b for b in SERVED if b["id"] == id)
     return {**copy.deepcopy(found), **({"version": version} if version else {})}
 
 
@@ -48,7 +48,7 @@ class FakeRegistry:
     """GET /entries as the registry answers an anonymous caller; `down` makes it unreachable."""
 
     def __init__(self, bodies=None):
-        self.bodies = list(SHIPPED if bodies is None else bodies)
+        self.bodies = list(SERVED if bodies is None else bodies)
         self.down = False
         self.calls = 0
 
@@ -75,7 +75,7 @@ def remote(fake, ttl=60, clock=None):
 
 
 def test_every_public_pipeline_version_is_a_process_and_its_id_the_latest():
-    fake = FakeRegistry(SHIPPED + [body(SIM_ID, "9.2.0"), body(SIM_ID, "9.10.0")])   # above every shipped one
+    fake = FakeRegistry(SERVED + [body(SIM_ID, "9.2.0"), body(SIM_ID, "9.10.0")])   # above every served one
     processes = remote(fake).processes()
     assert {f"{SIM}@0.1.0", f"{SIM}@9.2.0", f"{SIM}@9.10.0", SIM} <= set(processes)
     assert processes[SIM].version == "9.10.0"                  # SemVer order, not text order
@@ -112,14 +112,14 @@ def test_never_read_and_unreachable_is_an_error():
 
 def test_a_entry_that_does_not_validate_here_is_left_out_alone():
     broken = {**body(SIM_ID, NEW), "unknown_field": 1}           # e.g. written by a newer hydrowf-core
-    processes = remote(FakeRegistry(SHIPPED + [broken])).processes()
+    processes = remote(FakeRegistry(SERVED + [broken])).processes()
     assert f"{SIM}@{NEW}" not in processes and f"{SIM}@{latest(SIM_ID)}" in processes
 
 
 def test_a_pipeline_whose_tool_is_not_public_is_left_out():
     orphan = body(SIM_ID, NEW)
     orphan["steps"] = [{**step, "tool": {"id": "hydrowf/private-tool", "version": "1.0.0"}} for step in orphan["steps"]]
-    processes = remote(FakeRegistry(SHIPPED + [orphan])).processes()
+    processes = remote(FakeRegistry(SERVED + [orphan])).processes()
     assert f"{SIM}@{NEW}" not in processes and processes[SIM].version == latest(SIM_ID)
 
 
@@ -157,7 +157,7 @@ def runtime():
 def client(fake, runtime, monkeypatch):
     monkeypatch.setenv("PYGEOAPI_CONFIG", str(CONFIG))
     monkeypatch.setenv("PYGEOAPI_SERVER_URL", URL)
-    monkeypatch.setenv("HYDROWF_REGISTRY", str(REPO / "registry" / "entries.yaml"))
+    monkeypatch.setenv("HYDROWF_REGISTRY", str(ENTRIES_FILE))
     monkeypatch.delenv("HYDROWF_REGISTRY_URL", raising=False)
     config = get_config()
     manager = config["server"]["manager"]
@@ -204,11 +204,11 @@ def test_an_unreachable_registry_lists_nothing_instead_of_failing(client, fake):
 
 def test_only_public_entries_are_used_whatever_the_registry_answers():
     private_tool = {**body("hydrowf/ngiab-run", "9.0.0"), "visibility": "owner"}
-    uses_it = body(SIM_ID, "9.4.0")                  # versions the shipped registry won't reach
+    uses_it = body(SIM_ID, "9.4.0")                  # versions the served entries won't reach
     uses_it["steps"] = [{**st, "tool": {"id": "hydrowf/ngiab-run", "version": "9.0.0"}}
                         if st["tool"]["id"] == "hydrowf/ngiab-run" else st for st in uses_it["steps"]]
     private_pipeline = {**body(SIM_ID, "9.5.0"), "visibility": "group"}
-    snapshot = remote(FakeRegistry(SHIPPED + [private_tool, uses_it, private_pipeline])).snapshot()
+    snapshot = remote(FakeRegistry(SERVED + [private_tool, uses_it, private_pipeline])).snapshot()
     assert ("hydrowf/ngiab-run", "9.0.0") not in {(x.id, x.version) for x in snapshot.entries}
     assert f"{SIM}@9.4.0" not in snapshot.processes and f"{SIM}@9.5.0" not in snapshot.processes
 
@@ -220,7 +220,7 @@ def test_an_answer_that_is_not_a_list_is_an_error(answer):
 
 
 def test_elements_that_are_not_entries_are_left_out_alone():
-    processes = remote(FakeRegistry(SHIPPED + [3, "x", None, []])).processes()
+    processes = remote(FakeRegistry(SERVED + [3, "x", None, []])).processes()
     assert f"{SIM}@0.1.0" in processes
 
 
@@ -246,7 +246,7 @@ def test_a_refresh_never_holds_other_requests_up():
     def slow(url):
         entered.set()
         release.wait(5)
-        return copy.deepcopy(SHIPPED)
+        return copy.deepcopy(SERVED)
 
     registry._fetch, clock.now = slow, 60
     refresher = threading.Thread(target=registry.snapshot)
@@ -385,14 +385,14 @@ def server():
 
 def test_fetch_reads_the_public_entries(server):
     url, routes = server
-    routes["/entries"] = (200, {"Content-Type": "application/json"}, json.dumps(SHIPPED).encode())
+    routes["/entries"] = (200, {"Content-Type": "application/json"}, json.dumps(SERVED).encode())
     assert f"{SIM}@0.1.0" in RemoteRegistry(url + "/").processes()        # a trailing slash is fine
 
 
 def test_fetch_does_not_follow_redirects(server):
     url, routes = server
     routes["/entries"] = (302, {"Location": url + "/elsewhere"}, b"")
-    routes["/elsewhere"] = (200, {}, json.dumps(SHIPPED).encode())
+    routes["/elsewhere"] = (200, {}, json.dumps(SERVED).encode())
     with pytest.raises(RegistryError, match="answered 302"):
         fetch_entries(url)
 
@@ -444,7 +444,7 @@ def test_a_slow_registry_is_cut_at_the_deadline(server, monkeypatch, route):
 
 def test_fetch_refuses_a_huge_answer(server, monkeypatch):
     url, routes = server
-    routes["/entries"] = (200, {}, json.dumps(SHIPPED).encode())
+    routes["/entries"] = (200, {}, json.dumps(SERVED).encode())
     monkeypatch.setattr(registry_module, "MAX_BYTES", 1000)
     with pytest.raises(RegistryError, match="over 1000 bytes"):
         fetch_entries(url)
