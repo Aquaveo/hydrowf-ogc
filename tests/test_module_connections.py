@@ -9,7 +9,8 @@ import pytest
 from test_ngen_realization import FIXTURES, portable
 
 from hydrowf_core.models.entries import config_problems
-from hydrowf_ogc.registry import load_entries
+from hydrowf_core.adapters.argo import render
+from hydrowf_ogc.registry import find_pipeline, load_entries
 from test_realization_builder import SHIPPED, SLOTH_NOM_CFE, STUB
 
 ENTRIES = load_entries(SHIPPED)
@@ -33,7 +34,7 @@ STUB_SLOTH = ("ALL_SLOTH_MODEL_PARAMS = {'sloth_ice_fraction_schaake': '(1,doubl
               "'sloth_pet': '(1,double,m s-1,node)'}\n")
 
 
-def build(tmp_path, chain, built=SLOTH_NOM_CFE):
+def build(tmp_path, chain, built=SLOTH_NOM_CFE, catalog=CATALOG.value):
     """Builder 0.2.0's script, run with its tool's argv on the stand-in: (the finished process, the realization)."""
     package = tmp_path / "lib" / "data_processing"
     package.mkdir(parents=True)
@@ -42,7 +43,7 @@ def build(tmp_path, chain, built=SLOTH_NOM_CFE):
     script = tmp_path / "build_realization.py"
     script.write_text(BUILDER.files[".hydrowf/build_realization.py"])
     (tmp_path / "chain.json").write_text(json.dumps(chain))
-    (tmp_path / "catalog.json").write_text(json.dumps(CATALOG.value))
+    (tmp_path / "catalog.json").write_text(json.dumps(catalog))
     argv = BUILDER.argv({"chain": str(tmp_path / "chain.json"), "catalog": str(tmp_path / "catalog.json"),
                          "workdir": str(tmp_path), "cpu": 1, "run": "r"})
     argv[0] = str(script)
@@ -121,13 +122,44 @@ def test_an_output_its_module_renames_is_read_by_its_new_name(tmp_path):
     (None, [f"cfe.{PRECIP} <- forcing.APCP_surface", f"cfe.{PRECIP} <- nom.QINSUR"],
      f"line 2: cfe.{PRECIP} is already connected on line 1"),
     (["lstm", "lstm_rust", "cfe"], [f"cfe.{PRECIP} <- lstm.land_surface_water__runoff_depth"],
-     'lstm_rust also output "land_surface_water__runoff_depth": ngen can\'t tell them apart'),
-], ids=["format", "model", "input", "forcing", "itself", "source", "output", "units", "twice", "twins"])
+     'lstm_rust also offer "land_surface_water__runoff_depth": ngen can\'t tell them apart'),
+    (None, ["cfe.water_potential_evaporation_flux <- sloth.sloth_ground_temperature"],
+     'sloth can\'t output "sloth_ground_temperature" here'),
+], ids=["format", "model", "input", "forcing", "itself", "source", "output", "units", "twice", "twins", "sloth"])
 def test_a_connection_that_cant_be_used_fails_the_step_saying_why_and_writes_nothing(
         tmp_path, models, lines, problem):
     done, built = build(tmp_path, {"models": models or ["sloth", "nom", "cfe"], "connections": lines})
     assert done.returncode == 1 and "ngen-realization-builder: the connections can't be used:" in done.stderr
     assert problem in done.stderr and built is None
+
+
+def renaming(output, alias):
+    """Upstream's sloth -> nom -> cfe with NOM offering `output` under `alias`."""
+    renamed = json.loads(json.dumps(SLOTH_NOM_CFE))
+    modules(renamed)["NoahOWP"]["variables_names_map"][output] = alias
+    return renamed
+
+
+@pytest.mark.parametrize("alias, line", [
+    ("sloth_pet", "cfe.water_potential_evaporation_flux <- sloth.sloth_pet"),
+    ("APCP_surface", f"cfe.{PRECIP} <- forcing.APCP_surface"),
+], ids=["output", "forcing"])
+def test_a_name_another_module_offers_under_a_rename_is_ambiguous(tmp_path, alias, line):
+    done, built = build(tmp_path, {"models": ["sloth", "nom", "cfe"], "connections": [line]}, renaming("QINSUR", alias))
+    assert done.returncode == 1 and f'nom also offer "{alias}": ngen can\'t tell them apart' in done.stderr
+
+
+WITHOUT_NOM = {**CATALOG.value, "models": {k: v for k, v in CATALOG.value["models"].items() if k != "nom"}}
+
+
+@pytest.mark.parametrize("models, catalog, problem", [
+    (["sloth", "nom", "nom"], CATALOG.value, "connections need each model once in the chain"),
+    (["sloth", "nom", "cfe"], WITHOUT_NOM, "the model catalog doesn't know nom"),
+], ids=["twice", "uncatalogued"])
+def test_a_chain_the_catalog_cant_check_fails_the_step_saying_why(tmp_path, models, catalog, problem):
+    done, built = build(tmp_path, {"models": models, "connections": [f"cfe.{PRECIP} <- forcing.APCP_surface"]},
+                        catalog=catalog)
+    assert done.returncode == 1 and f"ngen-realization-builder: {problem}" in done.stderr and built is None
 
 
 def test_every_problem_is_listed_at_once(tmp_path):
@@ -189,3 +221,52 @@ def test_every_name_upstreams_wiring_uses_is_in_the_catalog(chain):
 def test_the_builders_script_has_nothing_argo_would_evaluate():
     [script] = BUILDER.files.values()
     assert "{{" not in script and "$(" not in script
+
+
+# ---- the pipelines
+
+NEW = [("hydrowf/ngen-build-realization", "0.2.0"), ("hydrowf/ngiab-simulation", "0.15.0"),
+       ("hydrowf/ngiab-simulation-on-basin", "0.4.0")]
+CHAINS_USED = ["hydrowf/sloth-nom-cfe-chain@0.1.0", "hydrowf/sloth-nom-cfe-raw-rain-chain@0.1.0"]
+
+
+@pytest.mark.parametrize("pipeline", NEW, ids=lambda p: p[0].split("/")[1])
+def test_the_pipelines_take_either_chain_version_and_pin_the_catalog_of_the_image_they_run(pipeline):
+    found = find_pipeline(ENTRIES, *pipeline)
+    chains = next(p for p in found.inputs if p.name in ("chain", "chains"))
+    assert [f"{s.id}@{s.version}" for s in chains.schemas] == [
+        "hydrowf/ngen-model-chain@1.0.0", "hydrowf/ngen-model-chain@1.1.0"]
+    [builder] = [s for s in found.steps if s.tool.id == BUILDER.id]
+    assert builder.tool.version == "0.2.0"
+    assert builder.inputs["catalog"].config.key() == (CATALOG.id, CATALOG.version)
+    images = {entry(s.tool.id, s.tool.version).image for s in found.steps if s.tool.id == "hydrowf/ngiab-run"}
+    assert images <= {CATALOG.value["image"]}       # a new NGIAB image needs a catalog probed in it
+
+
+def test_each_branch_builds_its_chain_with_the_catalog():
+    values = {"feature": "gage-01031510", "start_date": "2017-10-01", "end_date": "2017-10-08",
+              "hydrofabric": "s3://my-bucket/hf.gpkg", "chains": CHAINS_USED}
+    workflow = render(find_pipeline(ENTRIES, "hydrowf/ngiab-simulation", "0.15.0"), ENTRIES, values,
+                      lambda image: None, name="job-1")
+    steps = {t["name"]: t for t in workflow["spec"]["templates"]}
+    workdir = BUILDER.workdir
+    for n, chain in enumerate(CHAINS_USED, 1):
+        step = steps[f"step-chain-to-realization-{n}"]
+        assert step["container"]["args"] == [f"{workdir}/.hydrowf/build_realization.py", f"{workdir}/inputs/chain.json",
+                                             f"{workdir}/inputs/catalog.json", f"{workdir}/realization.json"]
+        given = {a["name"]: json.loads(a["raw"]["data"]) for a in step["inputs"]["artifacts"]
+                 if a["name"] in ("chain", "catalog")}
+        assert given["catalog"] == CATALOG.value
+        assert given["chain"] == entry(*chain.split("@")).value
+    catalog = f"{CATALOG.id}@{CATALOG.version}"
+    assert json.loads(workflow["metadata"]["annotations"]["hydrowf/configs"]) == {
+        "chain-to-realization-1/chain": CHAINS_USED[0], "chain-to-realization-1/catalog": catalog,
+        "chain-to-realization-2/chain": CHAINS_USED[1], "chain-to-realization-2/catalog": catalog}
+
+
+def test_the_example_chain_with_a_connection_builds(tmp_path):
+    chain = entry("hydrowf/sloth-nom-cfe-raw-rain-chain", "0.1.0")
+    assert config_problems(chain.value, CHAIN_11) == []
+    done, built = build(tmp_path, chain.value)
+    assert done.returncode == 0, done.stderr
+    assert modules(built)["CFE"]["variables_names_map"][PRECIP] == "APCP_surface"

@@ -2902,6 +2902,17 @@
           type: string
           pattern: '^[a-z0-9_-]+\.[A-Za-z0-9_~]+ <- [a-z0-9_-]+\.[A-Za-z0-9_~]+$'
 
+- kind: config
+  id: hydrowf/sloth-nom-cfe-raw-rain-chain
+  version: 0.1.0
+  title: SLoTH, NOAH-OWP, CFE; CFE takes the forcing's rain, not NOAH-OWP's
+  visibility: public
+  type: {id: hydrowf/ngen-model-chain, version: 1.1.0}
+  value:
+    models: [sloth, nom, cfe]
+    connections:
+    - cfe.atmosphere_water__liquid_equivalent_precipitation_rate <- forcing.APCP_surface
+
 # 0.2.0: takes the model catalog, and applies a 1.1.0 chain's connections after checking them against it.
 - kind: tool
   id: hydrowf/ngen-realization-builder
@@ -2968,8 +2979,9 @@
           return None
 
 
-      def check(line, models, catalog):
-          """A connection's (model, input, source, source name, note), or the problem with it (a str)."""
+      def check(line, models, catalog, offers):
+          """A connection's (model, input, the name to read, note), or the problem with it (a str). `offers`: each chain
+          model's outputs -> the name its module offers each under (its variables_names_map may rename one)."""
           match = LINE.fullmatch(line)
           if not match:
               return "isn't <model>.<input> <- <source>.<name>"
@@ -2983,40 +2995,47 @@
           if source == "forcing":
               if name not in catalog["forcing"]:
                   return f'"{name}" isn\'t a forcing variable ({", ".join(catalog["forcing"])})'
-              given = catalog["forcing"][name]
+              given, read, others = catalog["forcing"][name], name, models
           else:
               if source not in models or source == model:
                   return f"{source} isn't another model in the chain"
               outputs = catalog["models"][source]["outputs"]
               if name not in outputs:
                   return f'{source} has no output "{name}" (its outputs: {", ".join(outputs)})'
-              twins = [m for m in models if m != source and name in catalog["models"][m]["outputs"]]
-              if twins:                                # ngen finds a source by its name alone
-                  return f'{", ".join(twins)} also output "{name}": ngen can\'t tell them apart'
-              given = outputs[name]
+              if source == "sloth" and name not in ALL_SLOTH_MODEL_PARAMS:     # SLoTH gets only upstream's constants
+                  return f'sloth can\'t output "{name}" here (it outputs: {", ".join(ALL_SLOTH_MODEL_PARAMS)})'
+              given, read, others = outputs[name], offers[source][name], [m for m in models if m != source]
               if models.index(source) > models.index(model):
                   note = f"{model}.{put} reads {source}.{name} from the time step before (feedback)"
+          twins = [m for m in others if read in offers[m].values()]
+          if twins:                                    # ngen finds a source by its name alone
+              return f'{", ".join(twins)} also offer "{read}": ngen can\'t tell them apart'
           problem = units_problem(inputs[put], given, catalog["units"])
-          return problem or (model, put, source, name, note)
+          return problem or (model, put, read, note)
 
 
       def connect(realization, models, connections, catalog):
           """Apply the connections to the realization's modules (one per model, in the chain's order), or fail listing
           every problem; then give SLoTH the constants the modules now read from it, as upstream does."""
           modules = realization["global"]["formulations"][0]["params"]["modules"]
+          if len(set(models)) != len(models) or len(modules) != len(models):
+              fail("connections need each model once in the chain, each with its own module")
+          missing = [m for m in models if m not in catalog["models"]]
+          if missing:
+              fail(f"the model catalog doesn't know {', '.join(missing)}")
+          offers = {m: {o: (module["params"].get("variables_names_map") or {}).get(o, o)
+                        for o in catalog["models"][m]["outputs"]} for m, module in zip(models, modules)}
           problems, done, notes = [], {}, []
           for n, line in enumerate(connections, 1):
-              found = check(line, models, catalog)
+              found = check(line, models, catalog, offers)
               if isinstance(found, str):
                   problems.append(f"line {n}: {found}")
                   continue
-              model, put, source, name, note = found
+              model, put, name, note = found
               if (model, put) in done:
                   problems.append(f"line {n}: {model}.{put} is already connected on line {done[model, put]}")
                   continue
               done[model, put] = n
-              if source != "forcing":            # a module that renames an output offers it under the new name
-                  name = (modules[models.index(source)]["params"].get("variables_names_map") or {}).get(name, name)
               params = modules[models.index(model)]["params"]
               params["variables_names_map"] = {**(params.get("variables_names_map") or {}), put: name}
               notes += [note] if note else []
@@ -4313,6 +4332,154 @@
     for_each: chains
     inputs:
       chain: {input: chains}
+  - name: run
+    tool: {id: hydrowf/ngiab-run, version: 2.6.0}
+    inputs:
+      ngen_run: {step: prepare-model-data, output: ngen_run}
+      realization: {step: chain-to-realization, output: realization}
+  - name: convert
+    tool: {id: hydrowf/ngiab-to-cng, version: 0.7.0}
+    inputs:
+      ngen_run: {step: run, output: ngen_run}
+      configuration_name: {input: configuration_name}
+  outputs:
+    run: {step: run, output: ngen_run}
+    cng: {step: convert, output: cng}
+    realization: {step: chain-to-realization, output: realization}
+
+# Model chains 1.1.0 with connections: the realization builder 0.2.0 applies them, checked against the
+# model catalog of the image ngiab-run 2.6.0 runs (hydrowf-core design module-connections.md).
+- kind: pipeline
+  id: hydrowf/ngen-build-realization
+  version: 0.2.0
+  title: Build a NextGen realization from a model chain, to save as a config
+  inputs:
+  - name: chain
+    type: config
+    schemas:
+    - {id: hydrowf/ngen-model-chain, version: 1.0.0}
+    - {id: hydrowf/ngen-model-chain, version: 1.1.0}
+  steps:
+  - name: build-realization
+    tool: {id: hydrowf/ngen-realization-builder, version: 0.2.0}
+    inputs:
+      chain: {input: chain}
+      catalog: {config: {id: hydrowf/ngiab-models-catalog, version: 1.0.0}}
+  outputs:
+    realization: {step: build-realization, output: realization}
+
+
+- kind: pipeline
+  id: hydrowf/ngiab-simulation
+  version: 0.15.0
+  title: Cut the basin, prepare its data, build and run NextGen for each chosen model chain, convert each to
+    cloud-native files
+  inputs:
+  - name: feature
+    type: string
+  - name: start_date
+    type: string
+  - name: end_date
+    type: string
+  - name: hydrofabric
+    type: file
+    data: hydrowf/hydrofabric-gpkg
+  - name: hydrofabric_graph
+    type: file
+    data: hydrowf/hydrofabric-graph
+    optional: true
+    description: without it, the preprocessor builds the graph from the gpkg
+  - name: chains
+    type: config
+    many: true
+    schemas:
+    - {id: hydrowf/ngen-model-chain, version: 1.0.0}
+    - {id: hydrowf/ngen-model-chain, version: 1.1.0}
+    description: 'the model chains: each is built into a realization and run on the same prepared folder, as its own
+      branch'
+  - name: configuration_name
+    type: string
+    default_from: chains
+    description: the name its results carry in TEEHR; left empty, each branch is named after its chain (with several,
+      leave it empty)
+  steps:
+  - name: subset
+    tool: {id: hydrowf/ngiab-subset, version: 0.1.0}
+    inputs:
+      feature: {input: feature}
+      hydrofabric: {input: hydrofabric}
+      hydrofabric_graph: {input: hydrofabric_graph}
+  - name: prepare-model-data
+    tool: {id: hydrowf/ngiab-model-data, version: 0.1.0}
+    inputs:
+      basin: {step: subset, output: basin}
+      start_date: {input: start_date}
+      end_date: {input: end_date}
+      models: {value: [sloth, nom, cfe, casam, snow17, sac-sma, lstm, lstm_rust, dhbv2]}
+  - name: chain-to-realization
+    tool: {id: hydrowf/ngen-realization-builder, version: 0.2.0}
+    for_each: chains
+    inputs:
+      chain: {input: chains}
+      catalog: {config: {id: hydrowf/ngiab-models-catalog, version: 1.0.0}}
+  - name: run
+    tool: {id: hydrowf/ngiab-run, version: 2.6.0}
+    inputs:
+      ngen_run: {step: prepare-model-data, output: ngen_run}
+      realization: {step: chain-to-realization, output: realization}
+  - name: convert
+    tool: {id: hydrowf/ngiab-to-cng, version: 0.7.0}
+    inputs:
+      ngen_run: {step: run, output: ngen_run}
+      configuration_name: {input: configuration_name}
+  outputs:
+    basin: {step: subset, output: basin}
+    run: {step: run, output: ngen_run}
+    cng: {step: convert, output: cng}
+    realization: {step: chain-to-realization, output: realization}
+
+
+- kind: pipeline
+  id: hydrowf/ngiab-simulation-on-basin
+  version: 0.4.0
+  title: Prepare a saved basin's data, build and run NextGen for each chosen model chain, convert each to cloud-native
+    files
+  inputs:
+  - name: basin
+    type: directory
+    data: hydrowf/ngen-basin
+    description: a basin cut earlier (ngiab-simulation's `basin`, kept and published), or one edited by hand
+  - name: start_date
+    type: string
+  - name: end_date
+    type: string
+  - name: chains
+    type: config
+    many: true
+    schemas:
+    - {id: hydrowf/ngen-model-chain, version: 1.0.0}
+    - {id: hydrowf/ngen-model-chain, version: 1.1.0}
+    description: 'the model chains: each is built into a realization and run on the same prepared folder, as its own
+      branch'
+  - name: configuration_name
+    type: string
+    default_from: chains
+    description: the name its results carry in TEEHR; left empty, each branch is named after its chain (with several,
+      leave it empty)
+  steps:
+  - name: prepare-model-data
+    tool: {id: hydrowf/ngiab-model-data, version: 0.1.0}
+    inputs:
+      basin: {input: basin}
+      start_date: {input: start_date}
+      end_date: {input: end_date}
+      models: {value: [sloth, nom, cfe, casam, snow17, sac-sma, lstm, lstm_rust, dhbv2]}
+  - name: chain-to-realization
+    tool: {id: hydrowf/ngen-realization-builder, version: 0.2.0}
+    for_each: chains
+    inputs:
+      chain: {input: chains}
+      catalog: {config: {id: hydrowf/ngiab-models-catalog, version: 1.0.0}}
   - name: run
     tool: {id: hydrowf/ngiab-run, version: 2.6.0}
     inputs:
