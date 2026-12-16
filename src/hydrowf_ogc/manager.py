@@ -221,7 +221,7 @@ def job_dict(run: RunStatus, pause_days: float = PAUSE_DAYS) -> dict:
     return {
         "type": "process",
         "identifier": run.name,
-        "process_id": ogc_id(run.pipeline),        # hydrowf:ngiab-simulation (a run from before namespaces: its name)
+        "process_id": ogc_id(run.pipeline),        # example:simulation (a run from before namespaces: its name)
         "status": STATUS.get(run.phase, JobStatus.accepted).value,   # "" = not picked up yet
         "message": job_message(run, pause_days),
         "progress": get_progress(run.progress, succeeded=run.phase == "Succeeded"),

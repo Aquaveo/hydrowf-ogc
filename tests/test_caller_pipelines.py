@@ -11,9 +11,9 @@ import pytest
 from pygeoapi.config import get_config
 from pygeoapi.openapi import get_oas
 from starlette.testclient import TestClient
-from test_app import AUDIENCE, ISSUER, URL, StubKeys, token
+from test_app import AUDIENCE, ENTRIES_FILE, ISSUER, StubKeys, URL, token
 from test_manager import INPUTS, ME, SOMEONE, FakeRuntime
-from test_registry_processes import CONFIG, REPO, SHIPPED, SIM, SIM_ID, Clock, body, server  # noqa: F401
+from test_registry_processes import CONFIG, REPO, SERVED, SIM, SIM_ID, Clock, body, server  # noqa: F401
 
 from hydrowf_core.auth import BearerAuth
 from hydrowf_ogc import app as service, caller
@@ -38,7 +38,7 @@ class TokenRegistry:
 
     def __init__(self, own=None, leak=()):
         self.own, self.leak = dict(own or {}), list(leak)
-        self.public = list(SHIPPED)            # what everyone sees: a test may publish more
+        self.public = list(SERVED)            # what everyone sees: a test may publish more
         self.down = False
         self.tokens = []                       # the token of each read, None for anonymous ones
 
@@ -158,7 +158,7 @@ def test_a_registry_refusing_the_callers_token_leaves_them_the_public_view_and_s
     def refusing(url, token=None):
         if token:
             raise RegistryError("the registry answered 401 Unauthorized")
-        return copy.deepcopy(SHIPPED)
+        return copy.deepcopy(SERVED)
 
     registry = remote(refusing)
     processes = registry.processes(ME, token())
@@ -172,7 +172,7 @@ def test_the_token_never_reaches_the_log(caplog):
     def failing(url, token=None):
         if token:
             raise OSError(f"connection to {url} with {token} refused")       # a message that holds it
-        return copy.deepcopy(SHIPPED)
+        return copy.deepcopy(SERVED)
 
     remote(failing).processes(ME, secret)
     assert caplog.records and secret not in caplog.text
@@ -181,7 +181,7 @@ def test_the_token_never_reaches_the_log(caplog):
 @pytest.mark.parametrize("bad", [{"id": ["a"]}, {"version": {"x": 1}}, {"id": None, "version": None}])
 def test_a_malformed_entry_is_left_out_alone_in_both_views(bad):
     broken = {**private(), **bad}
-    public = remote(lambda url, token=None: copy.deepcopy(SHIPPED) + [{**broken, "visibility": "public"}])
+    public = remote(lambda url, token=None: copy.deepcopy(SERVED) + [{**broken, "visibility": "public"}])
     assert SIM in public.processes()
     registry = remote(TokenRegistry(own={ME: [broken, private(id="alice/other-flow")]}))
     assert "alice:other-flow" in registry.processes(ME, token())
@@ -251,7 +251,7 @@ def kube():
 def client(fake, runtime, kube, monkeypatch):
     monkeypatch.setenv("PYGEOAPI_CONFIG", str(CONFIG))
     monkeypatch.setenv("PYGEOAPI_SERVER_URL", URL)
-    monkeypatch.setenv("HYDROWF_REGISTRY", str(REPO / "registry" / "entries.yaml"))
+    monkeypatch.setenv("HYDROWF_REGISTRY", str(ENTRIES_FILE))
     monkeypatch.delenv("HYDROWF_REGISTRY_URL", raising=False)
     config = get_config()
     manager = config["server"]["manager"]

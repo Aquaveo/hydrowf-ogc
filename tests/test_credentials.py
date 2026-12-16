@@ -9,7 +9,7 @@ from pygeoapi.config import get_config
 from pygeoapi.openapi import generate_openapi_document
 from pygeoapi.process.base import JobNotFoundError, JobResultNotFoundError
 from starlette.testclient import TestClient
-from test_app import AUDIENCE, CONFIG, ISSUER, REPO, URL, StubKeys, bearer
+from test_app import AUDIENCE, CONFIG, ENTRIES_FILE, ISSUER, StubKeys, URL, bearer
 from test_manager import DONE, ME, RUNNING, SOMEONE, THEIRS, FakeRuntime, manager
 
 from hydrowf_core import auth
@@ -213,7 +213,7 @@ def runtime():
 def app_client(runtime, monkeypatch, vendor):
     monkeypatch.setenv("PYGEOAPI_CONFIG", str(CONFIG))
     monkeypatch.setenv("PYGEOAPI_SERVER_URL", URL)
-    monkeypatch.setenv("HYDROWF_REGISTRY", str(REPO / "registry" / "entries.yaml"))
+    monkeypatch.setenv("HYDROWF_REGISTRY", str(ENTRIES_FILE))
     config = get_config()
     config["server"]["manager"]["runtime"] = runtime
     config["server"]["manager"]["vendor"] = vendor

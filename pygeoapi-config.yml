@@ -41,7 +41,7 @@ metadata:
   identification:
     title: hydrowf
     description: hydrowf pipelines as OGC API - Processes, run on Argo Workflows
-    keywords: [hydrology, nextgen, workflows]
+    keywords: [hydrology, workflows]
     url: https://github.com/Aquaveo/hydrowf-ogc
     terms_of_service: https://creativecommons.org/licenses/by/4.0/   # optional in the schema, required by openapi generate
   license:
@@ -53,37 +53,10 @@ metadata:
   contact:
     name: hydrowf developers
 
-resources:
-  hydrowf:ngiab-simulation:
-    type: process
-    processor:
-      name: hydrowf_ogc.processor.PipelineProcessor
-      registry: ${HYDROWF_REGISTRY:-registry/entries.yaml}   # relative to the working directory
-      pipeline: {id: hydrowf/ngiab-simulation, version: 0.2.0}
-  hydrowf:ngiab-calibration:
-    type: process
-    processor:
-      name: hydrowf_ogc.processor.PipelineProcessor
-      registry: ${HYDROWF_REGISTRY:-registry/entries.yaml}
-      pipeline: {id: hydrowf/ngiab-calibration, version: 0.2.0}
-  hydrowf:ngiab-rerun:
-    type: process
-    processor:
-      name: hydrowf_ogc.processor.PipelineProcessor
-      registry: ${HYDROWF_REGISTRY:-registry/entries.yaml}
-      pipeline: {id: hydrowf/ngiab-rerun, version: 0.1.0}
-  # The TEEHR pipelines read a step's output in place, with keys from the step-key vendor: they run only
-  # with `credentials.steps` in the manager's connection (docs/ogc.md, "Steps that read in place");
-  # without it, every execution is refused (400)
-  hydrowf:ngiab-evaluation:
-    type: process
-    processor:
-      name: hydrowf_ogc.processor.PipelineProcessor
-      registry: ${HYDROWF_REGISTRY:-registry/entries.yaml}
-      pipeline: {id: hydrowf/ngiab-evaluation, version: 0.2.0}
-  hydrowf:teehr-evaluation:
-    type: process
-    processor:
-      name: hydrowf_ogc.processor.PipelineProcessor
-      registry: ${HYDROWF_REGISTRY:-registry/entries.yaml}
-      pipeline: {id: hydrowf/teehr-evaluation, version: 0.2.0}
+# The processes are a registry's pipelines: set HYDROWF_REGISTRY_URL (or server.manager.connection.registry). Without
+# a registry, a process per pipeline can be listed here, read from a mounted entries file (hydrowf-tools seeds them):
+#   <ns>:<name>:
+#     type: process
+#     processor: {name: hydrowf_ogc.processor.PipelineProcessor, registry: ${HYDROWF_REGISTRY},
+#                 pipeline: {id: <ns>/<name>, version: <version>}}
+resources: {}

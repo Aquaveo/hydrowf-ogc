@@ -6,11 +6,11 @@ import json
 import pytest
 from botocore.exceptions import ClientError
 from starlette.testclient import TestClient
-from test_app import AUDIENCE, ISSUER, URL, StubKeys, token
+from test_app import AUDIENCE, ENTRIES_FILE, ISSUER, StubKeys, URL, token
 from test_caller_pipelines import TokenRegistry
 from test_credentials import StubSTS, policy_of
 from test_manager import ME, SOMEONE, manager
-from test_publish import CONFIG, REPO, FakePublisher
+from test_publish import CONFIG, FakePublisher
 from test_user_space import StepRuntime
 
 from hydrowf_core.auth import BearerAuth
@@ -368,7 +368,7 @@ def http(monkeypatch):
     from pygeoapi.openapi import get_oas
     monkeypatch.setenv("PYGEOAPI_CONFIG", str(CONFIG))
     monkeypatch.setenv("PYGEOAPI_SERVER_URL", URL)
-    monkeypatch.setenv("HYDROWF_REGISTRY", str(REPO / "registry" / "entries.yaml"))
+    monkeypatch.setenv("HYDROWF_REGISTRY", str(ENTRIES_FILE))
     monkeypatch.delenv("HYDROWF_REGISTRY_URL", raising=False)
     config = get_config()
     config["server"]["manager"].update(runtime=StepRuntime([]), registry_fetch=TokenRegistry(),

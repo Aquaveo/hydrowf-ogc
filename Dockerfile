@@ -35,11 +35,9 @@ FROM python:${PYTHON}
 RUN useradd --system --uid 10001 --no-create-home hydrowf
 COPY --from=builder /opt/venv /opt/venv
 COPY pygeoapi-config.yml /opt/hydrowf/
-COPY registry /opt/hydrowf/registry
 ENV PATH=/opt/venv/bin:$PATH \
     PYTHONUNBUFFERED=1 \
     PYGEOAPI_CONFIG=/opt/hydrowf/pygeoapi-config.yml \
-    HYDROWF_REGISTRY=/opt/hydrowf/registry/entries.yaml \
     PYGEOAPI_SERVER_URL=http://localhost:8000/ogc
 WORKDIR /opt/hydrowf
 USER 10001

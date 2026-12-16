@@ -6,7 +6,7 @@ file fails at startup instead of on a user's request.
 The service (`RemoteRegistry`) is read over HTTP: its public entries, one request, kept for `ttl` seconds.
 
     registry = RemoteRegistry("http://hydrowf-registry:8000", ttl=60)
-    registry.processes()      # {"hydrowf:ngiab-simulation": Pipeline, "hydrowf:ngiab-simulation@0.2.0": ...}
+    registry.processes()      # {"example:simulation": Pipeline, "example:simulation@0.2.0": ...}
     registry.entries()          # every public entry that validates, for render() and the descriptions
     registry.processes(owner, token)    # the same, plus the caller's own pipelines
 

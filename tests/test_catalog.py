@@ -15,11 +15,11 @@ from pygeoapi.config import get_config
 from pygeoapi.openapi import get_oas
 from referencing import Registry, Resource
 from starlette.testclient import TestClient
-from test_app import AUDIENCE, ISSUER, URL, StubKeys, token
+from test_app import AUDIENCE, ENTRIES_FILE, ISSUER, StubKeys, URL, token
 from test_caller_pipelines import TokenRegistry
 from test_data import FakePresigner
 from test_manager import ME, SOMEONE, FakeRuntime
-from test_registry_processes import CONFIG, REPO
+from test_registry_processes import CONFIG
 
 from hydrowf_core.auth import BearerAuth
 from hydrowf_ogc import app as service
@@ -121,7 +121,7 @@ def presigner():
 def client(registry, presigner, monkeypatch):
     monkeypatch.setenv("PYGEOAPI_CONFIG", str(CONFIG))
     monkeypatch.setenv("PYGEOAPI_SERVER_URL", URL)
-    monkeypatch.setenv("HYDROWF_REGISTRY", str(REPO / "registry" / "entries.yaml"))
+    monkeypatch.setenv("HYDROWF_REGISTRY", str(ENTRIES_FILE))
     monkeypatch.delenv("HYDROWF_REGISTRY_URL", raising=False)
     config = get_config()
     manager = config["server"]["manager"]

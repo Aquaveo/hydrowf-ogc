@@ -12,10 +12,10 @@ from botocore.exceptions import ClientError, EndpointConnectionError
 from hera.exceptions import NotFound
 from pygeoapi.process.base import JobNotFoundError
 from starlette.testclient import TestClient
-from test_app import AUDIENCE, ISSUER, URL, StubKeys, token
+from test_app import AUDIENCE, ENTRIES_FILE, ISSUER, StubKeys, URL, token
 from test_caller_pipelines import TokenRegistry
 from test_manager import ME, MINE, SOMEONE, manager
-from test_registry_processes import CONFIG, REPO, SHIPPED, FakeRegistry
+from test_registry_processes import CONFIG, SERVED, FakeRegistry
 from test_user_space import StepRuntime
 
 from hydrowf_core.adapters.argo_runtime import RunStatus
@@ -396,7 +396,7 @@ def http(monkeypatch):
     from pygeoapi.openapi import get_oas
     monkeypatch.setenv("PYGEOAPI_CONFIG", str(CONFIG))
     monkeypatch.setenv("PYGEOAPI_SERVER_URL", URL)
-    monkeypatch.setenv("HYDROWF_REGISTRY", str(REPO / "registry" / "entries.yaml"))
+    monkeypatch.setenv("HYDROWF_REGISTRY", str(ENTRIES_FILE))
     monkeypatch.delenv("HYDROWF_REGISTRY_URL", raising=False)
     config = get_config()
     config["server"]["manager"].update(runtime=StepRuntime([DONE], step_outputs=copy.deepcopy(STEP_OUTPUTS)),
@@ -533,7 +533,7 @@ def test_an_item_from_that_isnt_a_relative_key_is_never_read():
     bad = {"kind": "datatype", "id": "alice/odd", "version": "1.0.0", "title": "odd", "visibility": "public",
            "storage": {"driver": "stac", "format": "other", "item_from": "../../x/manifest.json"}}
     m = manager()
-    m.registry = RemoteRegistry("http://registry.test", 1, fetch=FakeRegistry(SHIPPED + [bad]))
+    m.registry = RemoteRegistry("http://registry.test", 1, fetch=FakeRegistry(SERVED + [bad]))
     assert m._item_from({"id": "alice/odd", "version": "1.0.0"}) is None
 
 

@@ -6,11 +6,11 @@ from botocore.exceptions import EndpointConnectionError
 from pygeoapi.config import get_config
 from pygeoapi.openapi import get_oas
 from starlette.testclient import TestClient
-from test_app import AUDIENCE, ISSUER, URL, StubKeys, token
+from test_app import AUDIENCE, ENTRIES_FILE, ISSUER, StubKeys, URL, token
 from test_caller_pipelines import TokenRegistry
 from test_credentials import StubSTS, policy_of
 from test_manager import ME, SOMEONE, FakeRuntime
-from test_registry_processes import CONFIG, REPO
+from test_registry_processes import CONFIG
 
 from hydrowf_core.auth import BearerAuth
 from hydrowf_core.models.entries import DataSource, Parameter
@@ -107,7 +107,7 @@ def presigner():
 def client(registry, sts, presigner, monkeypatch):
     monkeypatch.setenv("PYGEOAPI_CONFIG", str(CONFIG))
     monkeypatch.setenv("PYGEOAPI_SERVER_URL", URL)
-    monkeypatch.setenv("HYDROWF_REGISTRY", str(REPO / "registry" / "entries.yaml"))
+    monkeypatch.setenv("HYDROWF_REGISTRY", str(ENTRIES_FILE))
     monkeypatch.delenv("HYDROWF_REGISTRY_URL", raising=False)
     config = get_config()
     manager = config["server"]["manager"]
@@ -123,7 +123,7 @@ def auth(sub=ME):
     return {"Authorization": f"Bearer {token(sub=sub)}"}
 
 
-OURS = {"hydrowf/conus-region", "alice/my-zarr", "bob/noaa"}     # the shipped entries.yaml has data of its own
+OURS = {"hydrowf/conus-region", "alice/my-zarr", "bob/noaa"}     # the served entries have data of their own
 
 
 def ids(answer):
@@ -154,7 +154,7 @@ def test_data_is_filtered_by_type_and_owner(client):
     assert ids(client.get("/ogc/data?type=hydrowf/hydrofabric-gpkg").json()["data"]) == [
         "bob/noaa@1.0.0", "hydrowf/conus-region@1.0.0"]
     mine = client.get("/ogc/data?owner=me", headers=auth(ME)).json()["data"]
-    assert [d["id"] for d in mine] == ["alice/both", "alice/my-zarr", "alice/run"]        # nothing shipped is mine
+    assert [d["id"] for d in mine] == ["alice/both", "alice/my-zarr", "alice/run"]        # nothing served is mine
 
 
 def test_owner_is_me_or_nothing(client):
