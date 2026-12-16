@@ -2651,7 +2651,7 @@
           can't read it
         additionalProperties: {type: [string, 'null']}
 
-# Written by tools/ngen-catalog/probe.py in the image ngiab-run runs, on the gage-01031510 basin's run folder.
+# Written by hydrowf-tools nextgen/ngiab-run/catalog/probe.py in the image ngiab-run runs, on the gage-01031510 basin's run folder.
 - kind: config
   id: hydrowf/ngiab-models-catalog
   version: 1.0.0
