@@ -25,7 +25,7 @@ SHIPPED_CONFIG = REPO / "pygeoapi-config.yml"
 ENTRIES_FILE = Path(__file__).parent / "fixtures" / "entries.yaml"      # the test entries
 
 
-def test_config():
+def shipped_config_with_a_process():
     """The shipped config with one process, hydrowf:ngiab-simulation@0.1.0, read from HYDROWF_REGISTRY."""
     config = yaml.safe_load(SHIPPED_CONFIG.read_text())
     config["resources"] = {"hydrowf:ngiab-simulation": {"type": "process", "processor": {
@@ -36,7 +36,7 @@ def test_config():
     return path
 
 
-CONFIG = test_config()
+CONFIG = shipped_config_with_a_process()
 URL = "http://testserver/ogc"
 
 ISSUER = "https://keycloak.test/realms/hydrowf"
