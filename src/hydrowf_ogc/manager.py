@@ -137,8 +137,8 @@ ARGO_SLACK = 20                       # lines asked beyond the tail, for the emi
 LOG_TRIES = 4                         # asks for fewer lines when the newest don't fit in LOG_BYTES
 
 
-PUBLISH_FIELDS = {"id", "version", "title", "description", "visibility", "extent"}   # all a client may set
-SAVE_FIELDS = {"id", "version", "title", "description", "visibility", "schema"}     # saving an output as a config
+PUBLISH_FIELDS = {"id", "version", "title", "description", "visibility", "extent", "tags"}   # all a client may set
+SAVE_FIELDS = {"id", "version", "title", "description", "visibility", "schema", "tags"}   # an output saved as a config
 
 
 class ForbiddenInput(ProcessorExecuteError):

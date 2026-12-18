@@ -112,6 +112,19 @@ def test_a_bad_body_is_a_400_before_any_argo_call():
     assert err.value.status == 400                                  # not the missing job's 404
 
 
+def test_the_clients_tags_are_published_with_the_entry():
+    m = publishing()
+    m.publish_output(JOB, "run", "ngen_run", {**NAMED, "tags": ["nextgen", "my-basin"]})
+    assert m.publisher.sent[0][0]["tags"] == ["nextgen", "my-basin"]
+
+
+def test_tags_core_refuses_are_a_422_before_the_registry():
+    m = publishing()
+    with pytest.raises(Unpublishable) as err:
+        m.publish_output(JOB, "run", "ngen_run", {**NAMED, "tags": ["Not A Tag"]})
+    assert err.value.status == 422 and "tags" in str(err.value) and m.publisher.sent == []
+
+
 def test_a_entry_core_refuses_is_a_422_before_the_registry():
     m = publishing()
     with pytest.raises(Unpublishable) as err:
