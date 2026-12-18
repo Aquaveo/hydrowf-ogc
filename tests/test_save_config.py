@@ -91,6 +91,12 @@ def test_an_output_that_wasnt_kept_is_saved_too():
     assert m.publisher.sent[0][0]["visibility"] == "public"
 
 
+def test_the_clients_tags_are_saved_with_the_config():
+    m = saving()
+    m.save_output_as_config(JOB, "build-realization", "realization", {**NAMED, "tags": ["nextgen"]})
+    assert m.publisher.sent[0][0]["tags"] == ["nextgen"]
+
+
 def test_a_yaml_file_is_read_as_a_config_upload_is():
     m = saving({URL_: b"global:\n  formulations: []\n"})
     m.save_output_as_config(JOB, "build-realization", "realization", NAMED)

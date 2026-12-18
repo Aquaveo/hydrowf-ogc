@@ -56,7 +56,7 @@ UPLOAD_ID = re.compile(r"[0-9a-f]{32}")
 # Keycloak's user ids. The writer's policy pins this segment's length (users/????????-????-…/data/*), since
 # IAM's * spans /: a sub of any other shape can't be written for, so it is refused here, clearly.
 UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
-UPLOAD_FIELDS = {"id", "version", "title", "description", "type", "visibility", "extent", "file", "for"}
+UPLOAD_FIELDS = {"id", "version", "title", "description", "type", "visibility", "extent", "file", "for", "tags"}
 MAX_OBJECTS = 10_000                       # objects one publish copies (a Zarr store of more: a follow-up)
 TOOL_AUTHORS = "tool-authors"              # the Keycloak group that publishes platform data
 # UPLOADS_PREFIX (hydrowf-core) is outside users/ so one prefix rule expires uploads never published

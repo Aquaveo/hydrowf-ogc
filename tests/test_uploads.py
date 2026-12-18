@@ -158,6 +158,12 @@ def test_a_published_upload_is_copied_under_data_published_and_removed():
     assert answer["location"] == DEST + "region.gpkg"
 
 
+def test_the_clients_tags_are_published_with_the_upload():
+    u = uploads(upload_with())
+    publish(u, {**NAMED, "tags": ["hydrofabric"]})
+    assert u.publisher.sent[0][0]["tags"] == ["hydrofabric"]
+
+
 def test_without_file_the_location_is_the_published_folder():
     u = uploads(upload_with(**{"zarr/.zgroup": b"{}", "zarr/0.0": b"x"}))
     publish(u)

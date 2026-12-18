@@ -279,7 +279,7 @@ def job_step_log(api: API, api_request: APIRequest, job_id: str, step: str) -> R
 def job_publish(api: API, api_request: APIRequest, job_id: str, step: str, output: str) -> Result:
     """POST /jobs/{id}/outputs/{step}/{output}/publish: the caller's kept step output as a data source of theirs
     in hydrowf-registry (ArgoManager.publish_output). Not pygeoapi's. The body names it: {id, version, title,
-    description?, visibility?, extent?}; 201 and the stored entry, or the refusal's status and why."""
+    description?, visibility?, extent?, tags?}; 201 and the stored entry, or the refusal's status and why."""
     headers = {"Content-Type": "application/json"}
     try:
         request = json.loads(api_request._data or b"{}")
@@ -297,7 +297,7 @@ def job_publish(api: API, api_request: APIRequest, job_id: str, step: str, outpu
 def job_save_config(api: API, api_request: APIRequest, job_id: str, step: str, output: str) -> Result:
     """POST /jobs/{id}/outputs/{step}/{output}/config: the caller's file step output saved as a config of theirs
     in hydrowf-registry (ArgoManager.save_output_as_config). Not pygeoapi's. The body names it and its schema:
-    {id, version, title, schema: "<id>@<version>", description?, visibility?}; 201 and the stored entry, or the
+    {id, version, title, schema: "<id>@<version>", description?, visibility?, tags?}; 201 and the stored entry, or the
     refusal's status and why."""
     headers = {"Content-Type": "application/json"}
     try:
@@ -340,7 +340,7 @@ def upload_start(api: API, api_request: APIRequest) -> Result:
 
 def upload_publish(api: API, api_request: APIRequest, upload_id: str) -> Result:
     """POST /data/uploads/{id}/publish: the caller's upload as a data source of theirs (Uploads.publish). The body
-    names it: {id, version, title, type, description?, visibility?, extent?, file?, for?}; 201 and the
+    names it: {id, version, title, type, description?, visibility?, extent?, file?, for?, tags?}; 201 and the
     stored entry, or the refusal's status and why."""
     headers = {"Content-Type": "application/json"}
     try:
