@@ -46,7 +46,8 @@ under (their own first, then public) is reused, not run: render leaves it out, a
 Draft runs (hydrowf-studio design draft-runs.md): a pipeline the caller sends, never published, checked here as
 the registry's pipelines are (draft_processor) and run as process <ns>:<name>@draft for that one request
 (caller.drafting). Its job records the body it ran (core's render(draft=True)); its steps and outputs are read
-from that body, never from a registry lookup. Publishing a draft run's output waits for its pipeline (409).
+from that body, never from a registry lookup. Publishing a draft run's output names a published pipeline that runs
+what it ran (_made_by): produced_by always names a permanent pipeline version.
 """
 from __future__ import annotations
 
@@ -79,7 +80,7 @@ from hydrowf_core.adapters.argo import (FILE_TYPES, MAX_DRAFT_BODY, MAX_KEEP_DAY
 from hydrowf_core.adapters.ogc import UnsupportedForOgc
 from hydrowf_core.adapters.argo_runtime import ArgoRuntime, RunStatus
 from hydrowf_core.config_text import ConfigTextError, load_config_text
-from hydrowf_core.models import Pipeline
+from hydrowf_core.models import Pipeline, run_hash
 from hydrowf_core.models.entries import (CONFIG_REF, MAX_CONFIG_BYTES, DataInput, DataSource, DataType, Entry, EntryId,
                                          EntryRef, Link, Parameter, PLATFORM_PREFIX, SemVer, StacStorage, Tool,
                                          Visibility, chosen_format, ogc_id)
@@ -152,8 +153,9 @@ ARGO_SLACK = 20                       # lines asked beyond the tail, for the emi
 LOG_TRIES = 4                         # asks for fewer lines when the newest don't fit in LOG_BYTES
 
 
-PUBLISH_FIELDS = {"id", "version", "title", "description", "visibility", "extent", "tags"}   # all a client may set
-SAVE_FIELDS = {"id", "version", "title", "description", "visibility", "schema", "tags"}   # an output saved as a config
+# all a client may set; `pipeline` only for a draft run's output (_made_by), and never part of the entry itself
+PUBLISH_FIELDS = {"id", "version", "title", "description", "visibility", "extent", "tags", "pipeline"}
+SAVE_FIELDS = {"id", "version", "title", "description", "visibility", "schema", "tags", "pipeline"}   # as a config
 
 
 class ForbiddenInput(ProcessorExecuteError):
@@ -973,7 +975,7 @@ class ArgoManager(BaseManager):
         if not isinstance(request, dict) or not set(request) <= PUBLISH_FIELDS:   # before any Argo call
             raise Unpublishable(400, f"the body is a JSON object of {', '.join(sorted(PUBLISH_FIELDS))}")
         run = self._run(job_id)                    # the caller's own job, or a 404
-        self._not_a_draft_run(run)
+        made_by = self._made_by(run, request.get("pipeline"))
         ref = f"{step}/{output}"
         if run.keep is None or ref not in run.keep:
             raise Unpublishable(404, f"job {job_id} didn't keep {ref} (execute with \"keep\": [\"{ref}\"])")
@@ -992,8 +994,9 @@ class ArgoManager(BaseManager):
         datatype = run.step_formats.get(ref, "")
         type_id, _, type_version = datatype.rpartition("@")
         memo_key = self._memo_key(run, step)      # a later run whose step has this key may reuse it
-        produced = self._producer(run, step, output)
-        entry = {**request, "kind": "data", "type": {"id": type_id, "version": type_version}, "location": key,
+        produced = self._producer(run, step, output, made_by)
+        entry = {**{k: v for k, v in request.items() if k != "pipeline"}, "kind": "data",
+                 "type": {"id": type_id, "version": type_version}, "location": key,
                  "produced_by": {**produced, **({"key": memo_key} if memo_key else {})}}
         self._checked(entry)
         if stac.needs_period(entry):                # public: its manifest's period, else the request's (none: 422)
@@ -1020,7 +1023,7 @@ class ArgoManager(BaseManager):
         if named is None:
             raise Unpublishable(400, "schema is the config's schema, as <id>@<version>")
         run = self._run(job_id)                    # the caller's own job, or a 404
-        self._not_a_draft_run(run)
+        made_by = self._made_by(run, request.get("pipeline"))
         ref = f"{step}/{output}"
         with job_lookup(job_id):                   # deleted since _run: a 404 too
             url = self.runtime.step_outputs(job_id).get(ref)
@@ -1035,9 +1038,9 @@ class ArgoManager(BaseManager):
         if key.endswith("/"):
             raise Unpublishable(400, f"{ref} is a directory: only a file output becomes a config")
         value = self._config_value(url, ref, job_id)
-        entry = {**{k: v for k, v in request.items() if k != "schema"}, "kind": "config",
+        entry = {**{k: v for k, v in request.items() if k not in ("schema", "pipeline")}, "kind": "config",
                  "type": {"id": named[1], "version": named[2]}, "value": value,
-                 "produced_by": self._producer(run, step, output)}
+                 "produced_by": self._producer(run, step, output, made_by)}
         self._checked(entry)
         return stored(self.publisher, entry, caller.identity()[1], f"saving {ref} of job {job_id} as a config")
 
@@ -1067,24 +1070,49 @@ class ArgoManager(BaseManager):
         except ConfigTextError as err:
             raise Unpublishable(400, f"{ref} isn't a config's value: {err}") from err
 
-    @staticmethod
-    def _not_a_draft_run(run: RunStatus) -> None:
-        """409 for a draft run's output: produced_by names a published pipeline, and a draft run has none yet."""
-        if run.draft_hash:
-            raise Unpublishable(409, "this job ran a draft: publish the pipeline that made it first")
+    def _made_by(self, run: RunStatus, named: object) -> dict:
+        """The pipeline produced_by names for an output of `run`: a published pipeline's run, its own (its labels);
+        a draft run, the published pipeline the request names (`pipeline`: {id, version}) that the caller may run
+        and that runs what the job ran (core's run_hash), so published data always names a permanent version.
+        Unpublishable: 400 for `pipeline` on a published pipeline's run, or not {id, version}; 409 for a draft
+        run's output without one, or naming one not offered to the caller or running something else; 503 when
+        the registry can't be read."""
+        if not run.draft_hash:
+            if named is not None:
+                raise Unpublishable(400, "pipeline: only a draft run's output names the pipeline that made it")
+            return {"id": run.pipeline, "version": run.labels.get("hydrowf/version", "")}
+        if named is None:
+            raise Unpublishable(409, "this job ran a draft: publish the pipeline that made it first, then name it "
+                                "as pipeline: {id, version}")
+        if not (isinstance(named, dict) and set(named) == {"id", "version"}
+                and all(isinstance(v, str) for v in named.values())):
+            raise Unpublishable(400, "pipeline is {id, version}: the published pipeline that runs what this job ran")
+        if self.registry is None:
+            raise Unpublishable(404, "draft runs need the registry")
+        try:
+            snapshot = self.registry.snapshot(*caller.identity())
+        except RegistryError as err:
+            raise Unpublishable(503, "the registry can't be read right now") from err
+        ref = f"{named['id']}@{named['version']}"
+        pipeline = snapshot.processes.get(f"{ogc_id(named['id'])}@{named['version']}")
+        if pipeline is None:
+            raise Unpublishable(409, f"{ref} isn't a pipeline you can run (one published just now can take a minute "
+                                "to be offered)")
+        if run_hash(pipeline) != run.draft_hash:
+            raise Unpublishable(409, f"{ref} doesn't run what this job ran: publish the pipeline as it ran")
+        return {"id": pipeline.id, "version": pipeline.version}
 
     @staticmethod
-    def _producer(run: RunStatus, step: str, output: str) -> dict:
-        """produced_by for `step`/`output` of `run`, without a memo key: the job, its pipeline, and the configs
-        the run used (hydrowf/configs, render's; anything not id@version is an edited workflow's, left out)."""
+    def _producer(run: RunStatus, step: str, output: str, pipeline: dict) -> dict:
+        """produced_by for `step`/`output` of `run`, without a memo key: the job, `pipeline` (_made_by), and the
+        configs the run used (hydrowf/configs, render's; anything not id@version is an edited workflow's, left out)."""
         used = []
         for config in sorted(set(run.configs.values())):
             if found := re.fullmatch(CONFIG_REF, config):
                 used.append({"id": found[1], "version": found[2]})
             else:
                 LOGGER.warning("job %s: hydrowf/configs names %r, not a config: left out", run.name, config)
-        return {"job": run.name, "step": step, "output": output,
-                "pipeline": {"id": run.pipeline, "version": run.labels.get("hydrowf/version", "")},
+        return {"job": run.name, "step": step, "output": output, "pipeline": pipeline,
                 **({"configs": used} if used else {})}
 
     @staticmethod

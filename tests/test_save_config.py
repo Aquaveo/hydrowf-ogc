@@ -10,12 +10,13 @@ from starlette.testclient import TestClient
 from test_app import AUDIENCE, ENTRIES_FILE, ISSUER, StubKeys, URL, token
 from test_caller_pipelines import TokenRegistry
 from test_manager import ME, SOMEONE
-from test_publish import DONE, LABELS, FakePublisher, publishing
+from test_publish import DONE, LABELS, MADE_BY, SIM_PIPELINE, FakePublisher, SnapshotRegistry, publishing
 from test_registry_processes import CONFIG
 from test_user_space import StepRuntime
 
 from hydrowf_core.adapters.argo_runtime import RunStatus
 from hydrowf_core.auth import BearerAuth
+from hydrowf_core.models import run_hash
 from hydrowf_core.models.entries import MAX_CONFIG_BYTES
 from hydrowf_ogc import app as service
 from hydrowf_ogc import caller
@@ -175,11 +176,17 @@ def test_a_version_already_published_is_the_registrys_409():
     assert err.value.status == 409
 
 
-def test_a_draft_runs_output_waits_for_its_pipeline_to_be_published():
-    m = saving(run=dataclasses.replace(RUN, draft_hash="a" * 64))
+def test_a_draft_runs_output_is_saved_through_the_published_pipeline_that_ran_it():
+    draft = dataclasses.replace(RUN, labels={k: v for k, v in LABELS.items() if k != "hydrowf/version"},
+                                draft_hash=run_hash(SIM_PIPELINE))
+    m = saving(run=draft)
     with pytest.raises(Unpublishable) as refused:
         m.save_output_as_config(JOB, "build-realization", "realization", NAMED)
     assert refused.value.status == 409 and m.publisher.sent == []
+    m.registry = SnapshotRegistry(SIM_PIPELINE)
+    m.save_output_as_config(JOB, "build-realization", "realization", {**NAMED, "pipeline": MADE_BY})
+    [(entry, _)] = m.publisher.sent
+    assert entry["produced_by"]["pipeline"] == MADE_BY and "pipeline" not in entry
 
 
 def test_someone_elses_job_is_a_404():
