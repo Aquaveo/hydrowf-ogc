@@ -489,6 +489,8 @@ class ArgoManager(BaseManager):
         """TooManyJobs when the caller has running_jobs jobs that haven't finished (a paused one counts: it holds
         its place until resumed, stopped or dismissed)."""
         mine = {caller.OWNER_LABEL: caller.owner()}
+        # shortcut: check, then submit: parallel executions may pass the limit (as the quota's check), and every
+        # finished job is listed too; take a per-owner lock, and select unfinished runs, if either matters
         running = sum(not run.finished for run in self.runtime.list(labels=mine))
         if running >= self.running_jobs:
             raise TooManyJobs(user_msg=f"you have {running} jobs running, the most at once: wait for one to finish, "
@@ -671,7 +673,8 @@ class ArgoManager(BaseManager):
         stores them under users/<owner>/runs/<job id>/, jobs from before it under <job id>/; job id =
         workflow name), under a shared prefix, or the location of a data source the caller may use (public,
         or their own), of one of the parameter's datatypes.
-        Parameter defaults come from the registry, not the caller, and aren't checked.
+        Parameter defaults aren't checked: core refuses a default or constant for a file, directory or dataset
+        parameter (value_problem), so none can name a key, a draft run's pipeline included.
         """
         me = caller.owner()
         for param in p.pipeline.inputs:
@@ -805,7 +808,7 @@ class ArgoManager(BaseManager):
         paused = {"since": format_datetime(run.paused_since),
                   "until": format_datetime(stop_at(run, self.pause_days))} if run.suspended else None
         version = run.labels.get("hydrowf/version", "")
-        draft = run.draft if run.draft_hash else None
+        draft = (found[0] if found else run.draft) if run.draft_hash else None     # the body read once if it can
         return {"jobID": job_id, "steps": steps,
                 **({"pipeline": {"id": run.pipeline, "version": version}} if version else {}),
                 **({"draft": {"hash": run.draft_hash, "pipeline": draft.model_dump(mode="json")

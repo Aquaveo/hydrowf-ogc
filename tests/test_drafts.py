@@ -33,8 +33,8 @@ def someones_tool():
 
 
 @pytest.fixture
-def fake():
-    return TokenRegistry(own={ME: [private()], SOMEONE: [someones_tool()]})
+def fake():                             # a registry wrongly answering SOMEONE's private tool to every token too
+    return TokenRegistry(own={ME: [private()], SOMEONE: [someones_tool()]}, leak=[someones_tool()])
 
 
 def run_draft(client, pipeline=None, sub=ME, **body):  # noqa: F811
@@ -100,11 +100,12 @@ def test_a_token_is_needed_and_the_body_must_be_json(client, route):  # noqa: F8
     assert client.post(route, content=b"not json", headers=auth()).status_code == 400
 
 
-def test_a_draft_over_the_cap_is_refused_before_anything_is_read(client, runtime, monkeypatch):  # noqa: F811
+def test_a_draft_over_the_cap_is_refused_before_anything_is_read(client, runtime, fake, monkeypatch):  # noqa: F811
     monkeypatch.setattr(manager_module, "MAX_DRAFT_BODY", 100)
+    reads = len(fake.tokens)
     answer = run_draft(client)
     assert answer.status_code == 422 and "publish it to run it" in answer.json()["error"]
-    assert runtime.submitted == [] and MAX_DRAFT_BODY == 64 * 1024
+    assert runtime.submitted == [] and len(fake.tokens) == reads and MAX_DRAFT_BODY == 64 * 1024
 
 
 def test_without_a_registry_there_are_no_draft_runs():
@@ -113,9 +114,17 @@ def test_without_a_registry_there_are_no_draft_runs():
     assert refused.value.status == 404
 
 
-def test_a_draft_runs_process_is_offered_to_its_own_request_alone(client):  # noqa: F811
+def test_an_unreadable_registry_is_a_503(client, runtime, fake):  # noqa: F811
+    fake.down = True                     # never read yet: nothing to serve
+    answer = client.post("/ogc/drafts", json={"pipeline": draft()}, headers=auth())
+    assert answer.status_code == 503 and "can't be read" in answer.json()["error"]
+
+
+def test_a_draft_runs_process_is_offered_to_its_own_request_alone(client, runtime):  # noqa: F811
     run_draft(client)
     assert client.get(f"/ogc/processes/{DRAFT}", params={"f": "json"}, headers=auth()).status_code == 404
+    other = client.post(f"/ogc/processes/{DRAFT}/execution", json={"inputs": INPUTS}, headers={**auth(), **ASYNC})
+    assert other.status_code == 404 and len(runtime.submitted) == 1
 
 
 # ---- reading a draft run back: its own body, never the registry's pipeline of that id

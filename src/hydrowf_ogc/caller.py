@@ -29,9 +29,12 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Any
+from typing import TYPE_CHECKING
 
 from hydrowf_core.adapters.argo import LABEL_VALUE
+
+if TYPE_CHECKING:                       # processor imports registry, which imports this module
+    from hydrowf_ogc.processor import PipelineProcessor
 
 OWNER_LABEL = "hydrowf/owner"
 
@@ -40,7 +43,7 @@ _token: ContextVar[str | None] = ContextVar("hydrowf_token", default=None)
 _keep: ContextVar[tuple[str, ...]] = ContextVar("hydrowf_keep", default=())
 _groups: ContextVar[frozenset[str]] = ContextVar("hydrowf_groups", default=frozenset())
 _memo: ContextVar[bool] = ContextVar("hydrowf_memo", default=True)
-_draft: ContextVar[Any] = ContextVar("hydrowf_draft", default=None)     # a PipelineProcessor (no import cycle)
+_draft: ContextVar[PipelineProcessor | None] = ContextVar("hydrowf_draft", default=None)
 
 
 class NoCaller(RuntimeError):
@@ -99,7 +102,7 @@ def identity() -> tuple[str | None, str | None]:
 
 
 @contextmanager
-def drafting(processor: Any) -> Iterator[None]:
+def drafting(processor: PipelineProcessor) -> Iterator[None]:
     """For the length of the block: the current request runs the draft `processor` (a PipelineProcessor)."""
     reset = _draft.set(processor)
     try:
@@ -108,6 +111,6 @@ def drafting(processor: Any) -> Iterator[None]:
         _draft.reset(reset)
 
 
-def draft() -> Any:
+def draft() -> PipelineProcessor | None:
     """The draft processor the current request runs (drafting); None outside a /drafts/execution call."""
     return _draft.get()
