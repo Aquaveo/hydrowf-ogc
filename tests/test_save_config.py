@@ -189,6 +189,17 @@ def test_a_draft_runs_output_is_saved_through_the_published_pipeline_that_ran_it
     assert entry["produced_by"]["pipeline"] == MADE_BY and "pipeline" not in entry
 
 
+@pytest.mark.parametrize("run, pipeline", [
+    (RUN, MADE_BY),                                          # a published pipeline's run names none
+    (RUN, {"id": "a/b"}),                                    # not {id, version}
+], ids=["published-run", "shape"])
+def test_a_pipeline_the_output_cant_name_is_a_400(run, pipeline):
+    m = saving(run=run)
+    with pytest.raises(Unpublishable) as refused:
+        m.save_output_as_config(JOB, "build-realization", "realization", {**NAMED, "pipeline": pipeline})
+    assert refused.value.status == 400 and m.publisher.sent == []
+
+
 def test_someone_elses_job_is_a_404():
     m = saving(run=RunStatus(JOB, "Succeeded", labels={caller.OWNER_LABEL: SOMEONE}))
     with pytest.raises(JobNotFoundError):

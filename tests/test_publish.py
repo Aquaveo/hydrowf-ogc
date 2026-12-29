@@ -20,7 +20,7 @@ from test_user_space import StepRuntime
 
 from hydrowf_core.adapters.argo_runtime import RunStatus
 from hydrowf_core.auth import BearerAuth
-from hydrowf_core.models import Pipeline, run_hash
+from hydrowf_core.models import Pipeline, Tool, run_hash
 from hydrowf_core.models.entries import ogc_id
 from hydrowf_ogc import app as service
 from hydrowf_ogc import caller, publish
@@ -148,13 +148,13 @@ MADE_BY = {"id": SIM_PIPELINE.id, "version": SIM_PIPELINE.version}
 class SnapshotRegistry:
     """The caller's registry view: these pipelines offered (down: unreadable)."""
 
-    def __init__(self, *pipelines, down=False):
-        self.pipelines, self.down = pipelines, down
+    def __init__(self, *pipelines, down=False, entries=()):
+        self.pipelines, self.down, self.entries = pipelines, down, list(entries)
 
     def snapshot(self, owner=None, token=None):
         if self.down:
             raise RegistryError("connection refused")
-        return Snapshot([], {f"{ogc_id(p.id)}@{p.version}": p for p in self.pipelines})
+        return Snapshot(self.entries, {f"{ogc_id(p.id)}@{p.version}": p for p in self.pipelines})
 
 
 def drafted(registry=None, run=DRAFT_DONE, **kwargs):
@@ -196,6 +196,22 @@ def test_a_draft_runs_output_names_only_a_pipeline_the_caller_may_run_that_ran_i
                                    {**MADE_BY, "version": 1}, {**MADE_BY, "extra": "x"}])
 def test_pipeline_is_id_and_version(named):
     assert refusal(drafted(), {**NAMED, "pipeline": named}).status == 400
+
+
+def test_a_draft_runs_output_keeps_its_memo_key_by_the_published_pipeline_even_when_its_body_no_longer_reads():
+    ran = next(s.tool for s in SIM_PIPELINE.steps if s.name == "run")
+    tools = [Tool.model_validate({**b, "memoizable": (b["id"], b["version"]) == (ran.id, ran.version)})
+             for b in SERVED if b["kind"] == "tool"]
+    key = "c" * 64
+    m = drafted(SnapshotRegistry(SIM_PIPELINE, entries=tools),     # its draft body is "": it doesn't read
+                run=dataclasses.replace(DRAFT_DONE, step_keys={"run": key}))
+    m.publish_output(JOB, "run", "ngen_run", {**NAMED, "pipeline": MADE_BY})
+    assert m.publisher.sent[0][0]["produced_by"]["key"] == key
+
+
+def test_a_bad_pipeline_is_a_400_before_the_job_is_read():
+    m = publishing(run=RunStatus(JOB, "Succeeded", labels={caller.OWNER_LABEL: SOMEONE}))   # someone else's: a 404
+    assert refusal(m, {**NAMED, "pipeline": "x"}).status == 400
 
 
 def test_a_published_pipelines_run_names_no_pipeline():

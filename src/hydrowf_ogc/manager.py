@@ -974,8 +974,9 @@ class ArgoManager(BaseManager):
             raise Unpublishable(404, "this service publishes no kept outputs (no `publish` section)")
         if not isinstance(request, dict) or not set(request) <= PUBLISH_FIELDS:   # before any Argo call
             raise Unpublishable(400, f"the body is a JSON object of {', '.join(sorted(PUBLISH_FIELDS))}")
+        named = self._named_pipeline(request)
         run = self._run(job_id)                    # the caller's own job, or a 404
-        made_by = self._made_by(run, request.get("pipeline"))
+        made_by, published = self._made_by(run, named)
         ref = f"{step}/{output}"
         if run.keep is None or ref not in run.keep:
             raise Unpublishable(404, f"job {job_id} didn't keep {ref} (execute with \"keep\": [\"{ref}\"])")
@@ -993,7 +994,7 @@ class ArgoManager(BaseManager):
             raise Unpublishable(404, f"{ref} of job {job_id} was deleted")
         datatype = run.step_formats.get(ref, "")
         type_id, _, type_version = datatype.rpartition("@")
-        memo_key = self._memo_key(run, step)      # a later run whose step has this key may reuse it
+        memo_key = self._memo_key(run, step, published)   # a later run whose step has this key may reuse it
         produced = self._producer(run, step, output, made_by)
         entry = {**{k: v for k, v in request.items() if k != "pipeline"}, "kind": "data",
                  "type": {"id": type_id, "version": type_version}, "location": key,
@@ -1022,8 +1023,9 @@ class ArgoManager(BaseManager):
         named = re.fullmatch(CONFIG_REF, schema) if isinstance(schema, str) else None
         if named is None:
             raise Unpublishable(400, "schema is the config's schema, as <id>@<version>")
+        maker = self._named_pipeline(request)     # (`named` is the schema's match here)
         run = self._run(job_id)                    # the caller's own job, or a 404
-        made_by = self._made_by(run, request.get("pipeline"))
+        made_by, _ = self._made_by(run, maker)
         ref = f"{step}/{output}"
         with job_lookup(job_id):                   # deleted since _run: a 404 too
             url = self.runtime.step_outputs(job_id).get(ref)
@@ -1070,23 +1072,30 @@ class ArgoManager(BaseManager):
         except ConfigTextError as err:
             raise Unpublishable(400, f"{ref} isn't a config's value: {err}") from err
 
-    def _made_by(self, run: RunStatus, named: object) -> dict:
-        """The pipeline produced_by names for an output of `run`: a published pipeline's run, its own (its labels);
-        a draft run, the published pipeline the request names (`pipeline`: {id, version}) that the caller may run
-        and that runs what the job ran (core's run_hash), so published data always names a permanent version.
-        Unpublishable: 400 for `pipeline` on a published pipeline's run, or not {id, version}; 409 for a draft
+    @staticmethod
+    def _named_pipeline(request: dict) -> dict | None:
+        """The request's `pipeline` ({id, version}, or None without one); 400 for any other shape, before Argo."""
+        named = request.get("pipeline")
+        if named is not None and not (isinstance(named, dict) and set(named) == {"id", "version"}
+                                      and all(isinstance(v, str) for v in named.values())):
+            raise Unpublishable(400, "pipeline is {id, version}: the published pipeline that runs what this job ran")
+        return named
+
+    def _made_by(self, run: RunStatus, named: dict | None) -> tuple[dict, Pipeline | None]:
+        """The pipeline produced_by names for an output of `run`, and for a draft run that published Pipeline: a
+        published pipeline's run, its own (its labels; None); a draft run, the published pipeline the request names
+        (`named`, _named_pipeline) that the caller may run and that runs what the job ran (core's run_hash), so
+        published data always names a permanent version.
+        Unpublishable: 400 for `pipeline` on a published pipeline's run; 409 for a draft
         run's output without one, or naming one not offered to the caller or running something else; 503 when
         the registry can't be read."""
         if not run.draft_hash:
             if named is not None:
                 raise Unpublishable(400, "pipeline: only a draft run's output names the pipeline that made it")
-            return {"id": run.pipeline, "version": run.labels.get("hydrowf/version", "")}
+            return {"id": run.pipeline, "version": run.labels.get("hydrowf/version", "")}, None
         if named is None:
             raise Unpublishable(409, "this job ran a draft: publish the pipeline that made it first, then name it "
                                 "as pipeline: {id, version}")
-        if not (isinstance(named, dict) and set(named) == {"id", "version"}
-                and all(isinstance(v, str) for v in named.values())):
-            raise Unpublishable(400, "pipeline is {id, version}: the published pipeline that runs what this job ran")
         if self.registry is None:
             raise Unpublishable(404, "draft runs need the registry")
         try:
@@ -1100,7 +1109,7 @@ class ArgoManager(BaseManager):
                                 "to be offered)")
         if run_hash(pipeline) != run.draft_hash:
             raise Unpublishable(409, f"{ref} doesn't run what this job ran: publish the pipeline as it ran")
-        return {"id": pipeline.id, "version": pipeline.version}
+        return {"id": pipeline.id, "version": pipeline.version}, pipeline
 
     @staticmethod
     def _producer(run: RunStatus, step: str, output: str, pipeline: dict) -> dict:
@@ -1124,18 +1133,23 @@ class ArgoManager(BaseManager):
             first = err.errors()[0]
             raise Unpublishable(422, f"{'.'.join(str(p) for p in first['loc']) or 'entry'}: {first['msg']}") from err
 
-    def _memo_key(self, run: RunStatus, step: str) -> str | None:
+    def _memo_key(self, run: RunStatus, step: str, published: Pipeline | None = None) -> str | None:
         """The memo key `run` recorded for `step` (hydrowf/step-keys), when the run's pipeline, as the registry
-        offers it, runs a memoizable tool there; None otherwise. The annotation is the workflow's, which anyone
+        offers it (`published`, for a draft run: the pipeline that runs what it ran), runs a memoizable tool there;
+        None otherwise. The annotation is the workflow's, which anyone
         who may edit workflows could change (as hydrowf/reads, docs/ogc.md): this keeps a key off a step that
         can't have one, not a forged key off one that can. Unpublishable (503) when the registry can't be read."""
         key = run.step_keys.get(step)
+        snapshot = None
         if key and self.registry is not None:
             try:                                   # an unread registry is a 503, never an entry that lost its key
-                self.registry.snapshot(*caller.identity())
+                snapshot = self.registry.snapshot(*caller.identity())
             except RegistryError as err:
                 raise Unpublishable(503, "the registry can't be read right now") from err
-        found = self.pipeline_entries(run) if key else None
+        if key and published is not None and snapshot is not None:
+            found: tuple[Pipeline, list[Entry]] | None = (published, snapshot.entries)
+        else:
+            found = self.pipeline_entries(run) if key else None
         if found is None:
             return None
         pipeline, entries = found
