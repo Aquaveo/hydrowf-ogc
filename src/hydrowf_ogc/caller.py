@@ -19,14 +19,22 @@ So does an execute request's `keep` (keep()): the step outputs to keep past the 
 API - Processes' execute body, and pygeoapi hands the manager only its `inputs`, `outputs` and
 `subscriber`, so the service reads it from the body it already reads (hydrowf_ogc.app). Its `memo` (memo())
 travels the same way: false runs every step, reusing no earlier output (hydrowf-core design user-data.md 8).
+
+A draft run's processor (draft()) travels too, for the length of one /drafts/execution call: the pipeline the
+caller sent, already checked (ArgoManager.draft_processor). pygeoapi's own execute path then finds it by its
+process id (<ns>:<name>@draft), so a draft runs exactly as a published pipeline does.
 """
 from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from typing import TYPE_CHECKING
 
 from hydrowf_core.adapters.argo import LABEL_VALUE
+
+if TYPE_CHECKING:                       # processor imports registry, which imports this module
+    from hydrowf_ogc.processor import PipelineProcessor
 
 OWNER_LABEL = "hydrowf/owner"
 
@@ -35,6 +43,7 @@ _token: ContextVar[str | None] = ContextVar("hydrowf_token", default=None)
 _keep: ContextVar[tuple[str, ...]] = ContextVar("hydrowf_keep", default=())
 _groups: ContextVar[frozenset[str]] = ContextVar("hydrowf_groups", default=frozenset())
 _memo: ContextVar[bool] = ContextVar("hydrowf_memo", default=True)
+_draft: ContextVar[PipelineProcessor | None] = ContextVar("hydrowf_draft", default=None)
 
 
 class NoCaller(RuntimeError):
@@ -90,3 +99,18 @@ def groups() -> frozenset[str]:
 def identity() -> tuple[str | None, str | None]:
     """(owner id, bearer token) of the current request; (None, None) for an anonymous open read."""
     return _owner.get(), _token.get()
+
+
+@contextmanager
+def drafting(processor: PipelineProcessor) -> Iterator[None]:
+    """For the length of the block: the current request runs the draft `processor` (a PipelineProcessor)."""
+    reset = _draft.set(processor)
+    try:
+        yield
+    finally:
+        _draft.reset(reset)
+
+
+def draft() -> PipelineProcessor | None:
+    """The draft processor the current request runs (drafting); None outside a /drafts/execution call."""
+    return _draft.get()

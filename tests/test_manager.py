@@ -15,7 +15,7 @@ from hera.exceptions import NotFound
 from pygeoapi.process.base import JobNotFoundError, JobResultNotFoundError
 from pygeoapi.util import JobStatus
 
-from hydrowf_core.adapters.argo_runtime import STOPPED, RunStatus, pipeline_of
+from hydrowf_core.adapters.argo_runtime import STOPPED, RunStatus, draft_of, pipeline_of
 from hydrowf_ogc import caller
 from hydrowf_ogc.downloads import Presigner
 from hydrowf_ogc.manager import (ArgoManager, BadExecuteRequest, ForbiddenInput, job_dict, keep_days,
@@ -55,7 +55,9 @@ class FakeRuntime:
         self.submitted.append(workflow)
         name = workflow["metadata"]["name"]
         labels = workflow["metadata"]["labels"]
-        self.runs[name] = RunStatus(name, "Pending", pipeline=pipeline_of(labels), labels=labels)
+        draft_hash, draft_body = draft_of(workflow["metadata"].get("annotations") or {})
+        self.runs[name] = RunStatus(name, "Pending", pipeline=pipeline_of(labels), labels=labels,
+                                    draft_hash=draft_hash, draft_body=draft_body)
         return name
 
     def status(self, name):

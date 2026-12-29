@@ -27,6 +27,8 @@ from hydrowf_ogc.registry import find_pipeline, load_entries
 
 
 class PipelineProcessor(BaseProcessor):
+    draft = False                       # a draft run's: render(draft=True), the pipeline never published
+
     def __init__(self, processor_def: dict):
         self.entries = load_entries(processor_def["registry"])
         ref = processor_def["pipeline"]
@@ -34,11 +36,13 @@ class PipelineProcessor(BaseProcessor):
         super().__init__(processor_def, process_description(self.pipeline, self.entries))
 
     @classmethod
-    def from_entries(cls, process_id: str, pipeline: Pipeline, entries: list[Entry]) -> PipelineProcessor:
+    def from_entries(cls, process_id: str, pipeline: Pipeline, entries: list[Entry],
+                     draft: bool = False) -> PipelineProcessor:
         """The process `process_id` (e.g. example:simulation@0.1.0) running `pipeline`, with `entries` holding
-        its tools and data. The description's id is the process id, so it matches the process's URL."""
+        its tools and data. The description's id is the process id, so it matches the process's URL. `draft`:
+        the pipeline isn't published (a draft run, <ns>:<name>@draft)."""
         processor = cls.__new__(cls)
-        processor.entries, processor.pipeline = entries, pipeline
+        processor.entries, processor.pipeline, processor.draft = entries, pipeline, draft
         description = {**process_description(pipeline, entries), "id": process_id}
         BaseProcessor.__init__(processor, {"name": process_id}, description)
         return processor

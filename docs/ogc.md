@@ -119,6 +119,7 @@ describes and runs their private pipelines too; nobody else does.
 |---|---|---|
 | `/ogc`, `/ogc/conformance`, `/ogc/openapi`, `/ogc/processes`, `/ogc/processes/{id}` | GET | anyone (the catalogue) |
 | `/ogc/processes/{id}/execution` | POST | a bearer token; the job is the token's owner's |
+| `/ogc/drafts`, `/ogc/drafts/execution` | POST | a bearer token; a pipeline never published, described or run as the owner's job |
 | `/ogc/jobs`, `/ogc/jobs/{id}`, `/ogc/jobs/{id}/results`, `/ogc/jobs/{id}/credentials`, `/ogc/jobs/{id}/steps` | GET | a bearer token; the owner's jobs only |
 | `/ogc/jobs/{id}` | DELETE | a bearer token; the owner's job only |
 | `/ogc/jobs/{id}/outputs/{step}/{output}` | DELETE | a bearer token; the owner's kept output, never published |
@@ -144,6 +145,41 @@ decides who a request acts as:
 401s carry `WWW-Authenticate: Bearer`, with `error="invalid_token"` when a token was sent. A string
 that isn't a JWT is refused without asking the issuer for keys. A key set that is reachable but empty
 is a 401 too (PyJWT can't tell it from an unknown key id), logged as a warning.
+
+## Draft runs
+
+A pipeline can run before it is published (hydrowf-studio `docs/design/draft-runs.md`): the client sends it, and
+nothing is stored in the registry.
+
+```
+POST /ogc/drafts            {"pipeline": {...}}                          -> 200 its process description
+POST /ogc/drafts/execution  {"pipeline": {...}, "inputs": {...},          -> 201, Location /ogc/jobs/{id}
+                             "keep": [...], "memo": true}
+```
+
+- The pipeline is checked as the registry's are before they are offered: hydrowf-core's `Pipeline` model, then
+  `check_pipeline` against the caller's own view of the registry (public entries and theirs). A tool, data source
+  or config they can't see, or a withdrawn one, is "not a registered tool" (or data source, or config), the same
+  answer as a missing one. `owner` and `visibility` are the caller's and `owner`, whatever the body says.
+- Refusals: `422` with the model's first problem (`{"error": "pipeline.steps: ..."}`) or every `check_pipeline`
+  problem (`{"error", "problems": [...]}`), or a body over 64 KiB ("publish it to run it"); `400` for a body that
+  isn't a JSON object; `404` without a registry (resources mode); `503` when the registry can't be read.
+- The run goes through pygeoapi's own execute, as process `<ns>:<name>@draft` for that request alone (it is
+  never listed or described at `/processes`): the same `Prefer`, `keep`, `memo`, quota, input checks and answers
+  as `/processes/{id}/execution`.
+- The job records what it ran (hydrowf-core `render(draft=True)`): the label `hydrowf/draft` (the run hash's
+  first 12 characters) in place of `hydrowf/version`, and the annotations `hydrowf/draft` (`run_hash`) and
+  `hydrowf/draft-body` (the pipeline). Its `processID` in the job list is `<ns>:<name>@draft`; `/steps` answers
+  `"draft": {"hash", "pipeline"}` in place of `"pipeline": {"id", "version"}` and plans the steps from that body,
+  never from a registry pipeline that shares its id (`"pipeline": null` when the body no longer validates).
+- Publishing a draft run's kept output, or saving one as a config, is `409` ("publish the pipeline that made it
+  first"): `produced_by` names a published pipeline.
+
+## Running jobs
+
+A caller may have `connection.running_jobs` jobs running at once (5 if unset), drafts and published pipelines
+alike; one more execution is `429` ("you have 5 jobs running, the most at once: ..."). A job counts until it
+finishes; a job paused at the storage quota counts until it is resumed, stopped or dismissed.
 
 ## Each step's status
 
