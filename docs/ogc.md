@@ -172,8 +172,12 @@ POST /ogc/drafts/execution  {"pipeline": {...}, "inputs": {...},          -> 201
   `hydrowf/draft-body` (the pipeline). Its `processID` in the job list is `<ns>:<name>@draft`; `/steps` answers
   `"draft": {"hash", "pipeline"}` in place of `"pipeline": {"id", "version"}` and plans the steps from that body,
   never from a registry pipeline that shares its id (`"pipeline": null` when the body no longer validates).
-- Publishing a draft run's kept output, or saving one as a config, is `409` ("publish the pipeline that made it
-  first"): `produced_by` names a published pipeline.
+- A draft run's kept output is published, or saved as a config, through a published pipeline that runs what
+  it ran: the body adds `"pipeline": {"id", "version"}`, a pipeline the caller may run whose `run_hash` is the
+  job's, and `produced_by.pipeline` names it, so published data always names a permanent version. Without
+  `pipeline` it is `409` ("publish the pipeline that made it first"); naming one the caller can't run (one
+  published just now is offered within the registry's `ttl`) or one with another run hash is `409` too;
+  `pipeline` that isn't `{id, version}`, or on a published pipeline's run, is `400`.
 
 ## Running jobs
 
@@ -387,7 +391,8 @@ Public data says when it is (hydrowf-registry refuses it otherwise: the STAC cat
 `downloads`) gives the period, and its `bbox` unless the body gives one: they become the entry's `extent`. No
 period either way is `422`; a bucket that can't be read, `503`.
 
-The body names it (`id`, `version`, `title`, `description`, `visibility`, `extent`; anything else is `400`).
+The body names it (`id`, `version`, `title`, `description`, `visibility`, `extent`, and for a draft run's output
+`pipeline`: see Draft runs; anything else is `400`).
 Everything else comes from the run, never from the client: its `type` is what the step wrote
 (`hydrowf/step-formats`), its `location` is the output's own key, and `produced_by` is this job step. No bytes
 are copied: nothing writes a finished step's keys again. The registry gets it with the caller's token (whose it

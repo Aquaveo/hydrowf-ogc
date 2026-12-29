@@ -20,11 +20,13 @@ from test_user_space import StepRuntime
 
 from hydrowf_core.adapters.argo_runtime import RunStatus
 from hydrowf_core.auth import BearerAuth
+from hydrowf_core.models import Pipeline, Tool, run_hash
+from hydrowf_core.models.entries import ogc_id
 from hydrowf_ogc import app as service
 from hydrowf_ogc import caller, publish
 from hydrowf_ogc.manager import Unpublishable
 from hydrowf_ogc.publish import Publisher, PublishUnavailable, ServiceToken, post, publisher_from
-from hydrowf_ogc.registry import RemoteRegistry
+from hydrowf_ogc.registry import RegistryError, RemoteRegistry, Snapshot
 
 JOB = "job-done"
 KEY = f"users/{ME}/runs/{JOB}/run/ngen-run/ngen-run.tgz"
@@ -135,11 +137,91 @@ def test_a_entry_core_refuses_is_a_422_before_the_registry():
 # ---- nothing to publish
 
 
-def test_a_draft_runs_output_waits_for_its_pipeline_to_be_published():
-    m = publishing(run=dataclasses.replace(DONE, draft_hash="a" * 64))
+# ---- a draft run's output: through a published pipeline that runs what it ran
+
+SIM_PIPELINE = Pipeline.model_validate(next(b for b in SERVED if b["id"] == "hydrowf/ngiab-simulation"))
+DRAFT_DONE = dataclasses.replace(DONE, labels={k: v for k, v in LABELS.items() if k != "hydrowf/version"},
+                                 draft_hash=run_hash(SIM_PIPELINE))
+MADE_BY = {"id": SIM_PIPELINE.id, "version": SIM_PIPELINE.version}
+
+
+class SnapshotRegistry:
+    """The caller's registry view: these pipelines offered (down: unreadable)."""
+
+    def __init__(self, *pipelines, down=False, entries=()):
+        self.pipelines, self.down, self.entries = pipelines, down, list(entries)
+
+    def snapshot(self, owner=None, token=None):
+        if self.down:
+            raise RegistryError("connection refused")
+        return Snapshot(self.entries, {f"{ogc_id(p.id)}@{p.version}": p for p in self.pipelines})
+
+
+def drafted(registry=None, run=DRAFT_DONE, **kwargs):
+    m = publishing(run=run, **kwargs)
+    m.registry = registry or SnapshotRegistry(SIM_PIPELINE)
+    return m
+
+
+def refusal(m, request):
     with pytest.raises(Unpublishable) as refused:
-        m.publish_output(JOB, "run", "ngen_run", NAMED)
-    assert refused.value.status == 409 and m.publisher.sent == []
+        m.publish_output(JOB, "run", "ngen_run", request)
+    assert m.publisher.sent == []
+    return refused.value
+
+
+def test_a_draft_runs_output_is_published_naming_the_published_pipeline_that_runs_what_it_ran():
+    m = drafted()
+    m.publish_output(JOB, "run", "ngen_run", {**NAMED, "pipeline": MADE_BY})
+    [(entry, _)] = m.publisher.sent
+    assert entry["produced_by"]["pipeline"] == MADE_BY and "pipeline" not in entry
+
+
+def test_a_draft_runs_output_without_its_pipeline_waits_for_it_to_be_published():
+    refused = refusal(drafted(), NAMED)
+    assert refused.status == 409 and "publish the pipeline that made it first" in refused.message
+
+
+@pytest.mark.parametrize("registry, says", [
+    (SnapshotRegistry(), "isn't a pipeline you can run"),                     # not offered to the caller (yet)
+    (SnapshotRegistry(SIM_PIPELINE.model_copy(update={"steps": SIM_PIPELINE.steps[:2], "outputs": {
+        k: v for k, v in SIM_PIPELINE.outputs.items() if v.step != "to-cng"}})), "doesn't run what this job ran"),
+], ids=["not-offered", "another-run-hash"])
+def test_a_draft_runs_output_names_only_a_pipeline_the_caller_may_run_that_ran_it(registry, says):
+    refused = refusal(drafted(registry), {**NAMED, "pipeline": MADE_BY})
+    assert refused.status == 409 and says in refused.message
+
+
+@pytest.mark.parametrize("named", ["hydrowf/ngiab-simulation@0.1.0", {"id": "hydrowf/ngiab-simulation"},
+                                   {**MADE_BY, "version": 1}, {**MADE_BY, "extra": "x"}])
+def test_pipeline_is_id_and_version(named):
+    assert refusal(drafted(), {**NAMED, "pipeline": named}).status == 400
+
+
+def test_a_draft_runs_output_keeps_its_memo_key_by_the_published_pipeline_even_when_its_body_no_longer_reads():
+    ran = next(s.tool for s in SIM_PIPELINE.steps if s.name == "run")
+    tools = [Tool.model_validate({**b, "memoizable": (b["id"], b["version"]) == (ran.id, ran.version)})
+             for b in SERVED if b["kind"] == "tool"]
+    key = "c" * 64
+    m = drafted(SnapshotRegistry(SIM_PIPELINE, entries=tools),     # its draft body is "": it doesn't read
+                run=dataclasses.replace(DRAFT_DONE, step_keys={"run": key}))
+    m.publish_output(JOB, "run", "ngen_run", {**NAMED, "pipeline": MADE_BY})
+    assert m.publisher.sent[0][0]["produced_by"]["key"] == key
+
+
+def test_a_bad_pipeline_is_a_400_before_the_job_is_read():
+    m = publishing(run=RunStatus(JOB, "Succeeded", labels={caller.OWNER_LABEL: SOMEONE}))   # someone else's: a 404
+    assert refusal(m, {**NAMED, "pipeline": "x"}).status == 400
+
+
+def test_a_published_pipelines_run_names_no_pipeline():
+    refused = refusal(publishing(), {**NAMED, "pipeline": MADE_BY})
+    assert refused.status == 400 and "only a draft run's output" in refused.message
+
+
+def test_a_registry_that_cant_be_read_is_a_503_and_none_a_404():
+    assert refusal(drafted(SnapshotRegistry(down=True)), {**NAMED, "pipeline": MADE_BY}).status == 503
+    assert refusal(publishing(run=DRAFT_DONE), {**NAMED, "pipeline": MADE_BY}).status == 404
 
 
 def test_someone_elses_job_is_a_404():
