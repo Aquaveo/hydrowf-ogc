@@ -135,6 +135,13 @@ def test_a_entry_core_refuses_is_a_422_before_the_registry():
 # ---- nothing to publish
 
 
+def test_a_draft_runs_output_waits_for_its_pipeline_to_be_published():
+    m = publishing(run=dataclasses.replace(DONE, draft_hash="a" * 64))
+    with pytest.raises(Unpublishable) as refused:
+        m.publish_output(JOB, "run", "ngen_run", NAMED)
+    assert refused.value.status == 409 and m.publisher.sent == []
+
+
 def test_someone_elses_job_is_a_404():
     m = publishing(run=RunStatus(JOB, "Succeeded", labels={caller.OWNER_LABEL: SOMEONE}, keep=["run/ngen_run"]))
     with pytest.raises(JobNotFoundError):

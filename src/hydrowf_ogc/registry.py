@@ -406,10 +406,12 @@ class RegistryProcesses(Mapping):
 
     def _current(self) -> dict[str, Pipeline]:
         try:
-            return self.registry.processes(*caller.identity())
+            processes = self.registry.processes(*caller.identity())
         except RegistryError as err:       # never read yet and unreachable now: no processes, not a crash
             LOGGER.error("%s", err)
             return {}
+        draft = caller.draft()             # this request's draft run, checked already: offered to it alone
+        return {**processes, draft.metadata["id"]: draft.pipeline} if draft is not None else processes
 
     def __getitem__(self, process_id: str) -> Pipeline:
         return self._current()[process_id]

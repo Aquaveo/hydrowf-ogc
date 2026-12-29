@@ -23,6 +23,7 @@ pygeoapi config:
           downloads: {endpoint: https://s3.example.org}   # presigned result links: see downloads.py
           shared_inputs: [hydrofabric/]            # key prefixes every caller may pass as an input
           retention: {days: 30}                    # a finished job and its outputs are deleted after (default 30)
+          running_jobs: 5                          # a caller's jobs running at once, drafts too (default 5)
           registry: {url: http://hydrowf-registry:8000, ttl: 60}   # processes from the registry: see registry.py
           credentials: {role_arn: arn:aws:iam::0:role/reader}     # read keys for a job's outputs: see credentials.py
         output_dir: /tmp                           # required by pygeoapi's schema; unused
@@ -41,6 +42,11 @@ Memoization (hydrowf-core design user-data.md 8): every run records its steps' m
 an s3:// input counts by the produced_by of the live data source that holds it. With a registry, and unless the
 execute body says `"memo": false`, a memoizable step whose key a live data source the caller may use was written
 under (their own first, then public) is reused, not run: render leaves it out, and the job's steps say `cached`.
+
+Draft runs (hydrowf-studio design draft-runs.md): a pipeline the caller sends, never published, checked here as
+the registry's pipelines are (draft_processor) and run as process <ns>:<name>@draft for that one request
+(caller.drafting). Its job records the body it ran (core's render(draft=True)); its steps and outputs are read
+from that body, never from a registry lookup. Publishing a draft run's output waits for its pipeline (409).
 """
 from __future__ import annotations
 
@@ -67,14 +73,17 @@ from pygeoapi.process.base import (BaseProcessor, JobNotFoundError, JobResultNot
 from pygeoapi.process.manager.base import BaseManager
 from pygeoapi.util import DATETIME_FORMAT, JobStatus
 
-from hydrowf_core.adapters.argo import (FILE_TYPES, MAX_KEEP_DAYS, BadInputs, HeldBy, InputKey, Reader,
-                                        UnsupportedForArgo, latest_datatypes, output_formats, render, step_keys)
+from hydrowf_core.adapters.argo import (FILE_TYPES, MAX_DRAFT_BODY, MAX_KEEP_DAYS, BadInputs, HeldBy, InputKey,
+                                        Reader, UnsupportedForArgo, draft_body, latest_datatypes, output_formats,
+                                        render, step_keys)
+from hydrowf_core.adapters.ogc import UnsupportedForOgc
 from hydrowf_core.adapters.argo_runtime import ArgoRuntime, RunStatus
 from hydrowf_core.config_text import ConfigTextError, load_config_text
 from hydrowf_core.models import Pipeline
 from hydrowf_core.models.entries import (CONFIG_REF, MAX_CONFIG_BYTES, DataInput, DataSource, DataType, Entry, EntryId,
                                          EntryRef, Link, Parameter, PLATFORM_PREFIX, SemVer, StacStorage, Tool,
-                                         chosen_format, ogc_id)
+                                         Visibility, chosen_format, ogc_id)
+from hydrowf_core.registry.validate import check_pipeline
 from hydrowf_ogc import caller, catalog, stac
 from hydrowf_ogc.credentials import Vendor, policy_fits, vendor_from
 from hydrowf_ogc.deletes import Eraser, Undeletable, erased, overlaps
@@ -102,6 +111,12 @@ class OverQuotaToRun(ProcessorExecuteError):
     """The caller is at their storage quota (quota.py): a 413, with their usage in the message."""
     http_status_code = 413
     ogc_exception_code = "QuotaExceeded"
+
+
+class TooManyJobs(ProcessorExecuteError):
+    """The caller has `running_jobs` jobs running already (drafts and published pipelines alike): a 429."""
+    http_status_code = 429
+    ogc_exception_code = "TooManyJobs"
 
 
 class StorageUnknown(ProcessorExecuteError):
@@ -221,7 +236,8 @@ def job_dict(run: RunStatus, pause_days: float = PAUSE_DAYS) -> dict:
     return {
         "type": "process",
         "identifier": run.name,
-        "process_id": ogc_id(run.pipeline),        # example:simulation (a run from before namespaces: its name)
+        # example:simulation (a run from before namespaces: its name); a draft run's example:simulation@draft
+        "process_id": ogc_id(run.pipeline) + ("@draft" if run.draft_hash else ""),
         "status": STATUS.get(run.phase, JobStatus.accepted).value,   # "" = not picked up yet
         "message": job_message(run, pause_days),
         "progress": get_progress(run.progress, succeeded=run.phase == "Succeeded"),
@@ -301,6 +317,19 @@ def keep_days(retention: object) -> int:
     return days
 
 
+RUNNING_JOBS = 5
+
+
+def running_jobs(value: object) -> int:
+    """The config's running_jobs: how many jobs one caller may have running at once (RUNNING_JOBS without it).
+    ValueError for anything but a whole number from 1."""
+    if value is None:
+        return RUNNING_JOBS
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise ValueError(f"running_jobs: {value!r} is not a whole number of jobs, 1 or more")
+    return value
+
+
 def registry_from(section: object, fetch: Any = None) -> RemoteRegistry | None:
     """The config's `registry: {url, ttl}` (HYDROWF_REGISTRY_URL overrides the url); None without a url,
     and the processes then come from the config's resources. ValueError for a section that isn't one."""
@@ -363,6 +392,7 @@ class ArgoManager(BaseManager):
         self.bucket: str = argo["bucket"]
         self.shared_inputs = shared_prefixes(argo.get("shared_inputs"))
         self.keep_days = keep_days(argo.get("retention"))
+        self.running_jobs = running_jobs(argo.get("running_jobs"))
         self.runtime: Any = manager_def.get("runtime") or ArgoRuntime(   # `runtime`: tests pass a fake
             host=os.environ.get("HYDROWF_ARGO_HOST", argo.get("host", "")),
             bucket=self.bucket,
@@ -408,6 +438,9 @@ class ArgoManager(BaseManager):
                                    process_id, ref.get("id"), ref.get("version"), ogc_id(str(ref.get("id"))))
 
     def get_processor(self, process_id: str) -> BaseProcessor:
+        draft = caller.draft()                     # this request's draft run (draft_processor checked it)
+        if draft is not None and process_id == draft.metadata["id"]:
+            return draft
         if not self.registry:
             return super().get_processor(process_id)
         snapshot = self.registry.snapshot(*caller.identity())
@@ -421,6 +454,7 @@ class ArgoManager(BaseManager):
                                requested_outputs: dict | None = None, *args, **kwargs):
         if not isinstance(p, PipelineProcessor):
             raise ProcessorExecuteError(user_msg=f"{p!r} is not a PipelineProcessor")
+        self._room_to_run()
         if self.usage is not None:                 # before anything is rendered or read
             try:
                 self.usage.room(caller.owner())
@@ -437,7 +471,7 @@ class ArgoManager(BaseManager):
             workflow = render(p.pipeline, entries, data_dict, self.entrypoints.get, name=job_id, reader=self.reader,
                               labels={caller.OWNER_LABEL: caller.owner()}, keep_days=self.keep_days,
                               owner=caller.owner(), keep=caller.keep(),     # outputs under users/<owner>/runs/
-                              memo_keys=memo_keys, hits=hits)
+                              memo_keys=memo_keys, hits=hits, draft=p.draft)
         except (BadInputs, UnsupportedForArgo) as err:      # the caller's inputs or keep: a 400
             raise BadExecuteRequest(user_msg=str(err)) from err
         except ValueError as err:          # render's preconditions (owner, name, keep_days): ours, not theirs
@@ -450,6 +484,46 @@ class ArgoManager(BaseManager):
         self.check_inputs(p, data_dict)
         self.runtime.submit(workflow)
         return MIMETYPE, None, JobStatus.accepted
+
+    def _room_to_run(self) -> None:
+        """TooManyJobs when the caller has running_jobs jobs that haven't finished (a paused one counts: it holds
+        its place until resumed, stopped or dismissed)."""
+        mine = {caller.OWNER_LABEL: caller.owner()}
+        running = sum(not run.finished for run in self.runtime.list(labels=mine))
+        if running >= self.running_jobs:
+            raise TooManyJobs(user_msg=f"you have {running} jobs running, the most at once: wait for one to finish, "
+                              "or dismiss one, to run another")
+
+    def draft_processor(self, pipeline: object) -> PipelineProcessor:
+        """The caller's draft run of `pipeline` (a pipeline's JSON, never published), checked as a registry
+        pipeline is before it is offered: core's Pipeline model, and check_pipeline on the caller's own snapshot
+        (public entries and theirs: someone else's private tool or a withdrawn one is "not a registered tool").
+        The pipeline is the caller's, owner-only, whatever the body says. Unpublishable: 404 without a registry,
+        503 when it can't be read, 422 for a pipeline that isn't one, can't be offered, or is over MAX_DRAFT_BODY."""
+        if self.registry is None:
+            raise Unpublishable(404, "draft runs need the registry")
+        if not isinstance(pipeline, dict):
+            raise Unpublishable(422, "pipeline: a pipeline's JSON object")
+        mine = {**pipeline, "owner": caller.owner(), "visibility": Visibility.OWNER.value}
+        try:
+            draft = Pipeline.model_validate(mine)
+        except ValidationError as err:
+            first = err.errors()[0]
+            where = ".".join(str(p) for p in first["loc"])
+            raise Unpublishable(422, f"pipeline{'.' + where if where else ''}: {first['msg']}") from err
+        if len(draft_body(draft).encode()) > MAX_DRAFT_BODY:
+            raise Unpublishable(422, f"the pipeline is over {MAX_DRAFT_BODY // 1024} KiB: publish it to run it")
+        try:
+            snapshot = self.registry.snapshot(*caller.identity())
+        except RegistryError as err:
+            raise Unpublishable(503, "the registry can't be read right now") from err
+        problems = check_pipeline(draft, {(x.id, x.version): x for x in snapshot.entries})
+        if problems:
+            raise Unpublishable(422, {"error": "the pipeline can't run", "problems": problems})
+        try:
+            return PipelineProcessor.from_entries(f"{ogc_id(draft.id)}@draft", draft, snapshot.entries, draft=True)
+        except UnsupportedForOgc as err:
+            raise Unpublishable(422, str(err)) from err
 
     @staticmethod
     def _named_data(pipeline: Pipeline) -> list[tuple[str, str]]:
@@ -715,7 +789,7 @@ class ArgoManager(BaseManager):
         reused steps read from skipped, and any other step the runner never started is pending while the job
         runs, and skipped once it has finished (a step before it failed)."""
         run = run or self._run(job_id)
-        found = self.pipeline_entries(run.pipeline, run.labels.get("hydrowf/version", ""))
+        found = self.pipeline_entries(run)
         copies: dict[str, list[str]] = {}
         for name, branch in run.branches.items():
             copies.setdefault(branch["step"], []).append(name)
@@ -731,8 +805,11 @@ class ArgoManager(BaseManager):
         paused = {"since": format_datetime(run.paused_since),
                   "until": format_datetime(stop_at(run, self.pause_days))} if run.suspended else None
         version = run.labels.get("hydrowf/version", "")
+        draft = run.draft if run.draft_hash else None
         return {"jobID": job_id, "steps": steps,
                 **({"pipeline": {"id": run.pipeline, "version": version}} if version else {}),
+                **({"draft": {"hash": run.draft_hash, "pipeline": draft.model_dump(mode="json")
+                              if draft else None}} if run.draft_hash else {}),
                 **({"cached": dict(run.cached)} if run.cached else {}),
                 **({"kept": list(run.keep)} if run.keep else {}), **({"paused": paused} if paused else {}),
                 **({"branches": run.branches} if run.branches else {}),
@@ -893,6 +970,7 @@ class ArgoManager(BaseManager):
         if not isinstance(request, dict) or not set(request) <= PUBLISH_FIELDS:   # before any Argo call
             raise Unpublishable(400, f"the body is a JSON object of {', '.join(sorted(PUBLISH_FIELDS))}")
         run = self._run(job_id)                    # the caller's own job, or a 404
+        self._not_a_draft_run(run)
         ref = f"{step}/{output}"
         if run.keep is None or ref not in run.keep:
             raise Unpublishable(404, f"job {job_id} didn't keep {ref} (execute with \"keep\": [\"{ref}\"])")
@@ -939,6 +1017,7 @@ class ArgoManager(BaseManager):
         if named is None:
             raise Unpublishable(400, "schema is the config's schema, as <id>@<version>")
         run = self._run(job_id)                    # the caller's own job, or a 404
+        self._not_a_draft_run(run)
         ref = f"{step}/{output}"
         with job_lookup(job_id):                   # deleted since _run: a 404 too
             url = self.runtime.step_outputs(job_id).get(ref)
@@ -986,6 +1065,12 @@ class ArgoManager(BaseManager):
             raise Unpublishable(400, f"{ref} isn't a config's value: {err}") from err
 
     @staticmethod
+    def _not_a_draft_run(run: RunStatus) -> None:
+        """409 for a draft run's output: produced_by names a published pipeline, and a draft run has none yet."""
+        if run.draft_hash:
+            raise Unpublishable(409, "this job ran a draft: publish the pipeline that made it first")
+
+    @staticmethod
     def _producer(run: RunStatus, step: str, output: str) -> dict:
         """produced_by for `step`/`output` of `run`, without a memo key: the job, its pipeline, and the configs
         the run used (hydrowf/configs, render's; anything not id@version is an edited workflow's, left out)."""
@@ -1019,7 +1104,7 @@ class ArgoManager(BaseManager):
                 self.registry.snapshot(*caller.identity())
             except RegistryError as err:
                 raise Unpublishable(503, "the registry can't be read right now") from err
-        found = self.pipeline_entries(run.pipeline, run.labels.get("hydrowf/version", "")) if key else None
+        found = self.pipeline_entries(run) if key else None
         if found is None:
             return None
         pipeline, entries = found
@@ -1421,16 +1506,20 @@ class ArgoManager(BaseManager):
             raise CredentialsUnavailable(f"job {run.name}: an output lies outside the job's own keys")
         return key
 
-    def pipeline_entries(self, pipeline_id: str, version: str) -> tuple[Pipeline, list[Entry]] | None:
-        """The pipeline a run was rendered from (its hydrowf/pipeline and hydrowf/version labels) and the
-        entries it was checked with; None when it is no longer offered."""
+    def pipeline_entries(self, run: RunStatus) -> tuple[Pipeline, list[Entry]] | None:
+        """The pipeline `run` was rendered from (its hydrowf/pipeline and hydrowf/version labels; a draft run's own
+        body, never a lookup) and the entries it was checked with; None when it is no longer offered."""
+        pipeline_id, version = run.pipeline, run.labels.get("hydrowf/version", "")
+        draft = run.draft if run.draft_hash else None       # parsed once: RunStatus.draft reads the body each time
+        if run.draft_hash and not (self.registry and draft):
+            return None
         if self.registry:
             try:
                 snapshot = self.registry.snapshot(*caller.identity())
             except RegistryError as err:            # never read yet: results still answer, without Items
                 LOGGER.warning("no registry for %s@%s: %s", pipeline_id, version, err)
                 return None
-            pipeline = snapshot.processes.get(f"{ogc_id(pipeline_id)}@{version}")
+            pipeline = draft if run.draft_hash else snapshot.processes.get(f"{ogc_id(pipeline_id)}@{version}")
             return (pipeline, snapshot.entries) if pipeline else None
         for process_id, conf in self.processes.items():   # the config's resources: build only the match
             ref = (conf.get("processor") or {}).get("pipeline") or {}
@@ -1449,7 +1538,7 @@ class ArgoManager(BaseManager):
         `item_from`. The datatype is the one the run recorded (hydrowf/formats: id@version), so a newer
         version published since doesn't change an old job's Item. Runs from before formats, and recorded
         versions no longer offered, fall back to the pipeline's format at the datatype's latest version."""
-        found = self.pipeline_entries(run.pipeline, run.labels.get("hydrowf/version", ""))
+        found = self.pipeline_entries(run)
         if found is None:
             return {}
         pipeline, entries = found

@@ -175,6 +175,13 @@ def test_a_version_already_published_is_the_registrys_409():
     assert err.value.status == 409
 
 
+def test_a_draft_runs_output_waits_for_its_pipeline_to_be_published():
+    m = saving(run=dataclasses.replace(RUN, draft_hash="a" * 64))
+    with pytest.raises(Unpublishable) as refused:
+        m.save_output_as_config(JOB, "build-realization", "realization", NAMED)
+    assert refused.value.status == 409 and m.publisher.sent == []
+
+
 def test_someone_elses_job_is_a_404():
     m = saving(run=RunStatus(JOB, "Succeeded", labels={caller.OWNER_LABEL: SOMEONE}))
     with pytest.raises(JobNotFoundError):

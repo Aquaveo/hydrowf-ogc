@@ -11,6 +11,7 @@ pygeoapi builds every link as server.url + "/processes":
     GET    /  /conformance  /openapi  /processes  /processes/{id}   open: anyone may read the catalogue
                                                                      (/ also says "runner": argo, hpc)
     POST   /processes/{id}/execution                                 a bearer token: the job is theirs
+    POST   /drafts  /drafts/execution                                a pipeline never published: described, or run
     GET    /jobs  /jobs/{id}  /jobs/{id}/results                     a bearer token: their jobs only
     GET    /jobs/{id}/credentials                                    read keys for their job's outputs (no-store)
     GET    /jobs/{id}/steps                                          each step's status in their job
@@ -61,7 +62,7 @@ from starlette.routing import Route
 
 from hydrowf_core.auth import BearerAuth, bearer_from_env, bearer_token, groups_from
 from hydrowf_ogc import catalog
-from hydrowf_ogc.caller import acting_as, owner_from
+from hydrowf_ogc.caller import acting_as, drafting, owner_from
 from hydrowf_ogc.caller import identity as caller_identity
 from hydrowf_ogc.credentials import IssuerUnavailable
 from hydrowf_ogc.deletes import Undeletable
@@ -322,6 +323,39 @@ def job_resume(api: API, api_request: APIRequest, job_id: str) -> Result:
         return headers, HTTPStatus.NOT_FOUND, {"error": str(err)}
     except Unpublishable as err:
         return headers, err.status, err.message if isinstance(err.message, dict) else {"error": err.message}
+
+
+def draft_processor(api: API, api_request: APIRequest) -> tuple[object, Result | None]:
+    """The checked draft the body's `pipeline` is (ArgoManager.draft_processor), or None and the refusal."""
+    headers = {"Content-Type": "application/json"}
+    try:
+        body = json.loads(api_request._data or b"null")
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        return None, (headers, HTTPStatus.BAD_REQUEST, {"error": "the body is a JSON object with a pipeline"})
+    try:
+        return api.manager.draft_processor(body.get("pipeline")), None
+    except Unpublishable as err:
+        return None, (headers, err.status, err.message if isinstance(err.message, dict) else {"error": err.message})
+
+
+def draft_describe(api: API, api_request: APIRequest) -> Result:
+    """POST /drafts {"pipeline": {...}}: the process description of a pipeline never published, as the caller could
+    run it (a Run dialog's fields). Not pygeoapi's. 200, or 422 with why it can't run (404 without a registry)."""
+    processor, refused = draft_processor(api, api_request)
+    return refused or ({"Content-Type": "application/json"}, HTTPStatus.OK, processor.metadata)
+
+
+def draft_execute(api: API, api_request: APIRequest) -> Result:
+    """POST /drafts/execution {"pipeline": {...}, "inputs", "keep"?, "memo"?}: the pipeline run as the caller's job,
+    through pygeoapi's own execute (the same answers as /processes/{id}/execution), as process <ns>:<name>@draft for
+    this request alone (caller.drafting). A refused pipeline is answered as POST /drafts answers it."""
+    processor, refused = draft_processor(api, api_request)
+    if refused:
+        return refused
+    with drafting(processor):
+        return processes_api.execute_process(api, api_request, processor.metadata["id"])
 
 
 def upload_start(api: API, api_request: APIRequest) -> Result:
@@ -623,6 +657,8 @@ def create_app(config: dict, openapi: dict, bearer: BearerAuth | None) -> Starle
         route("/processes/{process_id}", {"GET": processes_api.describe_processes}, open_reads=True),
         # Jobs and their results (presigned download links) belong to a caller: no open reads
         route("/processes/{process_id}/execution", {"POST": processes_api.execute_process}, keeps=True),
+        route("/drafts", {"POST": draft_describe}),
+        route("/drafts/execution", {"POST": draft_execute}, keeps=True),
         route("/jobs", {"GET": processes_api.get_jobs}),
         route("/jobs/{job_id}", {"GET": processes_api.get_jobs, "DELETE": processes_api.delete_job}),
         route("/jobs/{job_id}/results", {"GET": processes_api.get_job_result}),
