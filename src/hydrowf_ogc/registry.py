@@ -29,7 +29,9 @@ keep the current snapshot. Before the first one, requests wait for the first rea
 fetch_entries): at most MAX_BYTES, http(s) only, no redirects, and cut at DEADLINE seconds once
 connected. When the service can't be reached, the last snapshot is served; before any, RegistryError, and
 the next try waits RETRY_AFTER seconds (or `ttl`, if shorter) instead of happening on every request.
-Versions are immutable and never deleted, so a cached entry is never wrong; only new ones wait up to `ttl`.
+Versions are never deleted and what a run reads of one never changes, so a cached entry is never wrong about
+it; its labels (title, description, tags: edited in place, hydrowf-core labels.md) may be up to `ttl` old,
+and new versions wait up to `ttl` too.
 """
 from __future__ import annotations
 
