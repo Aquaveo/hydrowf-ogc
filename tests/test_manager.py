@@ -467,13 +467,14 @@ DIR = "s3://my-bucket/job-done/job-done-step-to-cng-1/cng/"
 @pytest.mark.parametrize("url, kind", [
     ("s3://my-bucket/job-done/job-done-step-run-1/ngen-run.tgz", "application/gzip"),
     ("s3://my-bucket/job-done/job-done-step-x-1/region/region.gpkg", "application/geopackage+sqlite3"),
+    ("s3://my-bucket/job-done/job-done-step-x-1/map/tiles.pmtiles", "application/vnd.pmtiles"),
+    ("s3://my-bucket/job-done/job-done-step-x-1/map/roads.fgb", "application/vnd.flatgeobuf"),
     ("s3://my-bucket/job-done/job-done-step-x-1/out/data.unknownext", "application/octet-stream"),
-], ids=["tgz", "file", "file-of-unknown-type"])
+], ids=["tgz", "file", "pmtiles", "flatgeobuf", "file-of-unknown-type"])
 def test_a_tgz_or_a_file_is_one_link(url, kind):
     link = result_link(url, presigner_listing())
     assert link["s3"] == url and link["href"].startswith("https://s3.example.org/my-bucket/job-done/")
-    if kind != "application/geopackage+sqlite3":       # mimetypes' answer for .gpkg depends on the system
-        assert link["type"] == kind
+    assert link["type"] == kind
 
 
 def test_a_directory_lists_its_files_each_with_a_link():
