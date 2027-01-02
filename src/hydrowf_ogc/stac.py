@@ -53,8 +53,17 @@ MEDIA_TYPES = {
     "parquet": "application/vnd.apache.parquet",
     "geoparquet": "application/vnd.apache.parquet",
     "netcdf": "application/netcdf",
+    "pmtiles": "application/vnd.pmtiles",
+    "flatgeobuf": "application/vnd.flatgeobuf",   # not in STAC's list: the one STAC Browser opens
+    "gpkg": "application/geopackage+sqlite3",
+    "csv": "text/csv",
     "json": "application/json",
 }
+# Files typed by name only (uploads, job results) get them too: Python's table lacks .pmtiles and .fgb, and has
+# .gpkg only where the system's does.
+mimetypes.add_type(MEDIA_TYPES["pmtiles"], ".pmtiles")
+mimetypes.add_type(MEDIA_TYPES["flatgeobuf"], ".fgb")
+mimetypes.add_type(MEDIA_TYPES["gpkg"], ".gpkg")
 DIRECTORY_FORMATS = {"zarr"}         # stored as many objects: no single download link, the s3 address only
 
 
